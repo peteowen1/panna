@@ -1,3 +1,18 @@
+# panna 0.3.135
+
+- CI: every job that reads `WORKFLOW_PAT` now takes it from the `cross-repo` GitHub Environment,
+  which only `main` and `dev` can use. Its first step fails on those branches if the PAT is empty,
+  so the `github.token` fallback cannot hide a missing secret. `epr-weekly-snapshot.yml` and
+  `league-walkforward.yml` gain `actions: read` for branch dry runs on `github.token`.
+- `data-raw/`: 14 finished research files deleted and the v5.1/v5.2 EPV publishers moved to
+  `data-raw/epv/one-shot/` (issue #506).
+- New analysis scripts, not called by any pipeline: `score_vs_bookmaker.R` (match model against
+  bookmaker prices) and `player-stat-preds/00_score_simple_baselines.R`.
+- The EPV job publishes its scored-shots cache, `opta_scored_shots.parquet`, to the
+  `predictions-cache` release, and the Opta RAPM job downloads it before step 1 (issue #505). Step 1
+  reuses a league-season only when its key matches, as before, so a missing or stale file just
+  means local conversion. Not `opta-latest`, which `pb_download_opta()` downloads whole.
+
 # panna 0.3.134
 
 - EPV credit: an Opta type 83 (a defender's missed tackle) is no longer an action (panna#532, #533).
