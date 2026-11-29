@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="index.html">panna</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.3.135</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.3.136</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -202,6 +202,9 @@ Stat ratings → PSR/OSR/DSR (smoothed skills via glmnet) ───────�
 </tr><tr><td><code>game-logs-rebuild.yml</code></td>
 <td>Manual dispatch (<code>seasons</code> input) / pushes to <code>exp/game-logs-rebuild*</code> branches</td>
 <td>Rebuilds <code>game_logs_&lt;season&gt;.parquet</code> for chosen seasons, one job per season, as run artifacts. Never uploads to a release</td>
+</tr><tr><td><code>freshness-check.yml</code></td>
+<td>Daily 21:30 UTC (8:30am Sydney) / manual (<code>today</code> input tests the failure path)</td>
+<td>Fails when a published file is past its allowed lag or a league’s game logs trail its fixtures (panna#504). <code>data-raw/check_published_freshness.py</code> reads date columns over HTTP with DuckDB (no 900 MB downloads); lags in its <code>CHECKS</code> table. Publishes nothing</td>
 </tr><tr><td><code>league-walkforward.yml</code></td>
 <td>Manual dispatch (<code>source_run_id</code>, <code>league</code>, <code>seasons</code>)</td>
 <td>Walk-forward pre-match predictions for past league seasons, refit monthly; uploads to predictions-latest only with publish on, from main or dev</td>

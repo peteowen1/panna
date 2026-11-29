@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">panna</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.3.135</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.3.136</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -39,6 +39,13 @@
       <small>Source: <a href="https://github.com/peteowen1/panna/blob/main/NEWS.md" class="external-link"><code>NEWS.md</code></a></small>
     </div>
 
+    <div class="section level2">
+<h2 class="pkg-version" data-toc-text="0.3.136" id="panna-03136">panna 0.3.136<a class="anchor" aria-label="anchor" href="#panna-03136"></a></h2>
+<ul><li>Net goals breakdown: a “Share of unlisted team-mates” row now needs more than 1e-12 goals, not more than 0. Float rounding left ~1e-16 rows for players with nothing folded to them, a different set on each run (1,633 of 9,143 such rows in 2015-16). Totals move by under 1e-12.</li>
+<li>
+<code>game-logs-rebuild.yml</code> builds skills step 01 once in its own job instead of in every season part (47% of the 26 Nov run’s runner time). Tested on 2015-16 against main’s workflow: game logs identical, season jobs 12-13 min instead of 19-28.</li>
+<li>New: <code>data-raw/check_published_freshness.py</code> with a daily <code>freshness-check.yml</code> (issue <a href="https://github.com/peteowen1/panna/issues/504" class="external-link">#504</a>), and <code>data-raw/epv/fetch_rebuild_parts.sh</code> (with <code>join_rebuild_parts.R</code> and <code>compare_rebuilt_game_logs.R</code>) to check a rebuild against the published game logs.</li>
+</ul></div>
     <div class="section level2">
 <h2 class="pkg-version" data-toc-text="0.3.135" id="panna-03135">panna 0.3.135<a class="anchor" aria-label="anchor" href="#panna-03135"></a></h2>
 <ul><li>CI: every job that reads <code>WORKFLOW_PAT</code> now takes it from the <code>cross-repo</code> GitHub Environment, which only <code>main</code> and <code>dev</code> can use. Its first step fails on those branches if the PAT is empty, so the <code>github.token</code> fallback cannot hide a missing secret. <code>epr-weekly-snapshot.yml</code> and <code>league-walkforward.yml</code> gain <code>actions: read</code> for branch dry runs on <code>github.token</code>.</li>
