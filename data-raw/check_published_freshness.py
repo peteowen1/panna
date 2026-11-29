@@ -49,6 +49,18 @@ def league_map():
     return dict(re.findall(r'^\s*(\w+)\s*=\s*"([^"]+)"', block, flags=re.M))
 
 
+def game_log_leagues():
+    """The leagues 10b builds game logs for: PANNA_LEAGUE_GROUPS in R/constants.R
+    (resolve_blog_leagues() in data-raw/pipeline_utils.R takes exactly these)."""
+    src = (Path(__file__).resolve().parent.parent / "R" / "constants.R").read_text(encoding="utf-8")
+    block = src[src.index("PANNA_LEAGUE_GROUPS <- list("):]
+    block = block[: block.index("\n)")]
+    codes = re.findall(r'"([^"]+)"', block)
+    if len(codes) < 10:
+        raise SystemExit(f"could not read PANNA_LEAGUE_GROUPS from R/constants.R (got {codes})")
+    return codes
+
+
 def asset_times(release):
     out = subprocess.run(["gh", "release", "view", release, "-R", "peteowen1/pannadata", "--json", "assets"],
                          capture_output=True, text=True, check=True).stdout
@@ -106,16 +118,27 @@ def main():
           f"allowed lag {GAME_LOG_LAG_DAYS} days; leagues with no fixture in {RECENT_DAYS} days are skipped)")
     print(f"{'league':7} {'competition':28} {'game logs':>10} {'fixtures':>10} {'behind':>6}")
     n_checked = 0
-    for lg in sorted(gl):
-        comp = lm.get(lg)
+    # Every league 10b should build, not only those already in the files: a league
+    # with recent fixtures and NO game-log rows is the worst kind of stale.
+    expected = game_log_leagues()
+    comps = set(lm.values())
+    for lg in sorted(set(expected) | set(gl)):
+        # A code is an OPTA_LEAGUES key (ENG -> EPL), or already the competition
+        # name (intl codes like Copa_America).
+        comp = lm.get(lg) or (lg if lg in comps else None)
         if comp is None:
             print(f"{lg:7} {'(no Opta mapping)':28}")
             fails.append(f"game logs league {lg}: not in OPTA_LEAGUES")
             continue
-        g, f = as_date(gl[lg]), (as_date(fx[comp]) if comp in fx else None)
+        f = as_date(fx[comp]) if comp in fx else None
         if f is None or (today - f).days > RECENT_DAYS:
             continue
         n_checked += 1
+        if lg not in gl:
+            print(f"{lg:7} {comp:28} {'NONE':>10} {f.isoformat():>10} {'':>6}  <-- NO GAME LOGS")
+            fails.append(f"game logs {lg}: no rows at all, but {comp} played on {f}")
+            continue
+        g = as_date(gl[lg])
         behind = (f - g).days
         flag = "  <-- BEHIND" if behind > GAME_LOG_LAG_DAYS else ""
         print(f"{lg:7} {comp:28} {g.isoformat():>10} {f.isoformat():>10} {behind:>6}{flag}")

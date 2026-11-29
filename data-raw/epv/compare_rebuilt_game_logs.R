@@ -38,7 +38,7 @@ for (s in seasons) {
   cn <- setdiff(names(n), names(o)); co <- setdiff(names(o), names(n))
   if (length(cn)) cat("  columns only in new:", paste(cn, collapse = ", "), "\n")
   if (length(co)) cat("  columns only in published:", paste(co, collapse = ", "), "\n")
-  if (nrow(n) < nrow(o) || dn > 0) fail <- c(fail, s)
+  if (nrow(n) < nrow(o) || dn > 0 || only_old > 0) fail <- c(fail, s)
   num <- intersect(names(n)[vapply(n, is.numeric, logical(1))], names(o)[vapply(o, is.numeric, logical(1))])
   num <- setdiff(num, c(key, SKIP))
   m <- merge(n[, c(key, num), with = FALSE], o[, c(key, num), with = FALSE], by = key, suffixes = c(".n", ".o"))
@@ -62,5 +62,5 @@ for (s in seasons) {
 out <- file.path(pack, "compare_summary.csv")
 fwrite(rbindlist(rows), out)
 cat(sprintf("\nwrote %s\n", out))
-if (length(fail)) { message("FAILED (fewer rows than published, duplicate keys or no published copy): ",
+if (length(fail)) { message("FAILED (fewer rows than published, a published player-match missing, duplicate keys or no published copy): ",
                             paste(unique(fail), collapse = " ")); quit(status = 1) }
