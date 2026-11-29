@@ -79,4 +79,5 @@ Fitted glmnet model with metadata
 Other spm:
 [`calculate_spm_ratings()`](https://peteowen1.github.io/panna/reference/calculate_spm_ratings.md),
 [`calculate_spm_ratings_xgb()`](https://peteowen1.github.io/panna/reference/calculate_spm_ratings_xgb.md),
+[`calibrate_spm_variance()`](https://peteowen1.github.io/panna/reference/calibrate_spm_variance.md),
 [`get_spm_feature_importance()`](https://peteowen1.github.io/panna/reference/get_spm_feature_importance.md)

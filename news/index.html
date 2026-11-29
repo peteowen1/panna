@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">panna</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.3.134</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.3.135</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -39,6 +39,14 @@
       <small>Source: <a href="https://github.com/peteowen1/panna/blob/main/NEWS.md" class="external-link"><code>NEWS.md</code></a></small>
     </div>
 
+    <div class="section level2">
+<h2 class="pkg-version" data-toc-text="0.3.135" id="panna-03135">panna 0.3.135<a class="anchor" aria-label="anchor" href="#panna-03135"></a></h2>
+<ul><li>CI: every job that reads <code>WORKFLOW_PAT</code> now takes it from the <code>cross-repo</code> GitHub Environment, which only <code>main</code> and <code>dev</code> can use. Its first step fails on those branches if the PAT is empty, so the <code>github.token</code> fallback cannot hide a missing secret. <code>epr-weekly-snapshot.yml</code> and <code>league-walkforward.yml</code> gain <code>actions: read</code> for branch dry runs on <code>github.token</code>.</li>
+<li>
+<code>data-raw/</code>: 14 finished research files deleted and the v5.1/v5.2 EPV publishers moved to <code>data-raw/epv/one-shot/</code> (issue <a href="https://github.com/peteowen1/panna/issues/506" class="external-link">#506</a>).</li>
+<li>New analysis scripts, not called by any pipeline: <code>score_vs_bookmaker.R</code> (match model against bookmaker prices) and <code>player-stat-preds/00_score_simple_baselines.R</code>.</li>
+<li>The EPV job publishes its scored-shots cache, <code>opta_scored_shots.parquet</code>, to the <code>predictions-cache</code> release, and the Opta RAPM job downloads it before step 1 (issue <a href="https://github.com/peteowen1/panna/issues/505" class="external-link">#505</a>). Step 1 reuses a league-season only when its key matches, as before, so a missing or stale file just means local conversion. Not <code>opta-latest</code>, which <code><a href="../reference/pb_download_opta.html">pb_download_opta()</a></code> downloads whole.</li>
+</ul></div>
     <div class="section level2">
 <h2 class="pkg-version" data-toc-text="0.3.134" id="panna-03134">panna 0.3.134<a class="anchor" aria-label="anchor" href="#panna-03134"></a></h2>
 <ul><li>EPV credit: an Opta type 83 (a defender’s missed tackle) is no longer an action (panna#532, <a href="https://github.com/peteowen1/panna/issues/533" class="external-link">#533</a>). It used to reach SPADL as a <code>take_on</code>, so the defending team held the ball for one row. That charged the attacker’s action before it a turnover that never happened (2,405 actions, mean -0.0101, EPL 2026-27) and paid the attacker after it as if he had won the ball back (+21.5 EPV). <code><a href="../reference/attach_missed_tackles.html">attach_missed_tackles()</a></code> now makes the defender the duel loser (<code>opponent_player_id</code>, <code>opponent_from_83</code>) of the attacking team’s next action within 3 s and drops the row. <code><a href="../reference/assign_epv_credit.html">assign_epv_credit()</a></code> moves half of that action’s positive credit to him as blame. This is zero-sum like other duels, applies to every action type including shots, and a loss is not shared. Per-player EPV moves a median 0.056 (rank agreement 0.9963, 246 EPL players). The EPV model is not retrained: it still learned 83 as <code>take_on</code>. A SPADL cache built before this version is rebuilt.</li>

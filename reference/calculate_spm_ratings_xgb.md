@@ -26,5 +26,6 @@ Data frame with SPM ratings
 
 Other spm:
 [`calculate_spm_ratings()`](https://peteowen1.github.io/panna/reference/calculate_spm_ratings.md),
+[`calibrate_spm_variance()`](https://peteowen1.github.io/panna/reference/calibrate_spm_variance.md),
 [`fit_spm_model()`](https://peteowen1.github.io/panna/reference/fit_spm_model.md),
 [`get_spm_feature_importance()`](https://peteowen1.github.io/panna/reference/get_spm_feature_importance.md)
