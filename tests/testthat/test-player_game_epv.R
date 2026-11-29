@@ -196,3 +196,28 @@ test_that("epv_shot_stopping is the keeper_save subset of epv_keeping and moves 
   r2 <- aggregate_player_game_epv(spadl[4:5, ])
   expect_equal(r2$epv_shot_stopping, 0)
 })
+
+test_that("include_lineup_only adds a zero row for a player on the pitch with no action (panna#540)", {
+  spadl <- data.frame(
+    player_id = c("p1", "p1"), player_name = c("Alice", "Alice"), team_id = c("t1", "t1"),
+    match_id = c("m1", "m1"), action_type = c("pass", "shot"), player_credit = c(0.1, 0.3),
+    stringsAsFactors = FALSE
+  )
+  lineups <- data.frame(
+    player_id = c("p1", "p3", "p4", "p5"), player_name = c("Alice", "Cara", "Dan", "Eve"),
+    team_id = "t1", match_id = c("m1", "m1", "m1", "m2"),
+    minutes_played = c(90, 2, 0, 90), stringsAsFactors = FALSE
+  )
+  off <- aggregate_player_game_epv(spadl, lineups)
+  expect_false("p3" %in% off$player_id)                       # default unchanged
+  on <- aggregate_player_game_epv(spadl, lineups, include_lineup_only = TRUE)
+  cara <- on[on$player_id == "p3", ]
+  expect_equal(nrow(cara), 1L)                                 # on the pitch, no action -> a row
+  expect_equal(cara$epv_total, 0)
+  expect_equal(cara$n_actions, 0L)
+  expect_equal(cara$minutes_played, 2)
+  expect_equal(cara$team_id, "t1")
+  expect_false("p4" %in% on$player_id)                         # 0 minutes -> no row
+  expect_false("p5" %in% on$player_id)                         # match with no actions -> no row
+  expect_equal(on[on$player_id == "p1", ]$epv_total, 0.4)      # existing rows untouched
+})

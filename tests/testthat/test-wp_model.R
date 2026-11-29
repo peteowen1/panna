@@ -433,3 +433,19 @@ test_that("aggregate_player_game_wpa tracks max WPA", {
   # Max by absolute value: -0.3
   expect_equal(result$max_wpa, -0.3)
 })
+
+test_that("aggregate_player_game_wpa include_lineup_only gives WPA 0, not a missing row (panna#540)", {
+  spadl <- data.frame(match_id = "m1", player_id = "p1", player_name = "Alice", team_id = "t1",
+                      wpa = 0.1, wpa_actor = 0.1, wpa_receiver = 0, stringsAsFactors = FALSE)
+  lineups <- data.frame(player_id = c("p1", "p2", "p3"), player_name = c("Alice", "Bob", "Cy"),
+                        team_id = "t1", match_id = "m1", minutes_played = c(90, 3, 0),
+                        stringsAsFactors = FALSE)
+  expect_false("p2" %in% aggregate_player_game_wpa(spadl, lineups)$player_id)
+  on <- aggregate_player_game_wpa(spadl, lineups, include_lineup_only = TRUE)
+  bob <- on[on$player_id == "p2", ]
+  expect_equal(nrow(bob), 1L)
+  expect_equal(bob$wpa_total, 0)
+  expect_equal(bob$wpa_total_p90, 0)
+  expect_false("p3" %in% on$player_id)
+  expect_equal(on[on$player_id == "p1", ]$wpa_total, 0.1)
+})

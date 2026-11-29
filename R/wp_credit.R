@@ -109,6 +109,9 @@ assign_wpa_credit <- function(spadl_with_wpa, actor_share = WPA_ACTOR_SHARE) {
 #'   \code{minutes_played}, and optionally \code{position}.
 #' @param position_center Logical. Subtract position-group mean per season
 #'   to produce \code{wpa_adj}. Default \code{FALSE}.
+#' @param include_lineup_only Logical; also return a row (WPA 0) for each player
+#'   with lineup minutes in a covered match who has no WPA action (panna#540).
+#'   Default \code{FALSE}; the game-logs export (10b) sets it.
 #'
 #' @return A data.table with one row per player per match:
 #'   \describe{
@@ -125,7 +128,8 @@ assign_wpa_credit <- function(spadl_with_wpa, actor_share = WPA_ACTOR_SHARE) {
 #' @family win probability
 #' @export
 aggregate_player_game_wpa <- function(spadl_with_wpa, lineups = NULL,
-                                       position_center = FALSE) {
+                                       position_center = FALSE,
+                                       include_lineup_only = FALSE) {
   dt <- data.table::as.data.table(spadl_with_wpa)
 
   if (!"wpa_actor" %in% names(dt)) {
@@ -173,6 +177,11 @@ aggregate_player_game_wpa <- function(spadl_with_wpa, lineups = NULL,
 
   # Total WPA
   result[, wpa_total := wpa_as_actor + wpa_as_receiver]
+
+  # --- Players who were on the pitch but have no row (panna#540) ---
+  if (isTRUE(include_lineup_only)) {
+    result <- .add_lineup_only_rows(result, lineups, unique(dt$match_id))
+  }
 
   # --- Join lineups for minutes and per-90 ---
   if (!is.null(lineups) && "minutes_played" %in% names(lineups)) {

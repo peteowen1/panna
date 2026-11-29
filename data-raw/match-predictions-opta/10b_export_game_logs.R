@@ -725,7 +725,7 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
                                                shot_lookup = .epv_shot_lookup(league, league_season),
                                                events = events, foot_history = shot_foot_history)
       spadl_credit     <- assign_epv_credit(spadl_epv, xpass_model)
-      player_game_epv  <- aggregate_player_game_epv(spadl_credit, lineups)
+      player_game_epv  <- aggregate_player_game_epv(spadl_credit, lineups, include_lineup_only = TRUE)  # panna#540
       .stage("EPV + credit")
 
       ng_cols <- NULL   # reset per league: a skip must not inherit the last one's
@@ -921,7 +921,7 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
         wp_feat       <- create_wp_features(wp_chains, match_results)
         spadl_wpa     <- add_wp_vars(wp_feat, wp_model)
         spadl_wpa     <- assign_wpa_credit(spadl_wpa)
-        pgw           <- aggregate_player_game_wpa(spadl_wpa, lineups)
+        pgw           <- aggregate_player_game_wpa(spadl_wpa, lineups, include_lineup_only = TRUE)  # panna#540
         message(sprintf("    WPA: %d player-games", nrow(pgw)))
         pgw
       }, error = function(e) {

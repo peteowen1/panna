@@ -7,7 +7,8 @@
 aggregate_player_game_wpa(
   spadl_with_wpa,
   lineups = NULL,
-  position_center = FALSE
+  position_center = FALSE,
+  include_lineup_only = FALSE
 )
 }
 \arguments{
@@ -19,6 +20,10 @@ aggregate_player_game_wpa(
 
 \item{position_center}{Logical. Subtract position-group mean per season
 to produce \code{wpa_adj}. Default \code{FALSE}.}
+
+\item{include_lineup_only}{Logical; also return a row (WPA 0) for each player
+with lineup minutes in a covered match who has no WPA action (panna#540).
+Default \code{FALSE}; the game-logs export (10b) sets it.}
 }
 \value{
 A data.table with one row per player per match:

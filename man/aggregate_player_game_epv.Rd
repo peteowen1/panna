@@ -7,7 +7,8 @@
 aggregate_player_game_epv(
   spadl_with_epv,
   lineups = NULL,
-  position_center = FALSE
+  position_center = FALSE,
+  include_lineup_only = FALSE
 )
 }
 \arguments{
@@ -20,6 +21,10 @@ aggregate_player_game_epv(
 \item{position_center}{Logical; subtract position-group mean per season
 to produce \code{epv_adj} columns. Requires lineups with \code{position}.
 Default \code{FALSE}.}
+
+\item{include_lineup_only}{Logical; also return a row (EPV 0) for each player
+with lineup minutes in a covered match who has no action, reception or duel
+blame (panna#540). Default \code{FALSE}; the game-logs export (10b) sets it.}
 }
 \value{
 A data.table with one row per player per match:
