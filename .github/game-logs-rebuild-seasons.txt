@@ -1,0 +1,2 @@
+# panna#540 test: 2020-2021 lost 10 rows in the 30 Nov rebuild; compare with the published file.
+2020-2021
