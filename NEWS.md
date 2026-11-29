@@ -1,4 +1,4 @@
-# panna (development version)
+# panna 0.3.136
 
 - Net goals breakdown: a "Share of unlisted team-mates" row now needs more than 1e-12 goals, not
   more than 0. Float rounding left ~1e-16 rows for players with nothing folded to them, a
