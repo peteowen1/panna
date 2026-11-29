@@ -24,7 +24,9 @@ for (w in c("gameStarted","minsPlayed", st)) { set(d, j = w, value = suppressWar
 d[, md := as.Date(substr(as.character(match_date), 1, 10))]
 d <- d[minsPlayed > 0]
 cat("played rows", nrow(d), "| EPL 2025-26 rows", d[competition=="EPL" & season=="2025-2026", .N], "matches", d[competition=="EPL" & season=="2025-2026", uniqueN(match_id)], "dates", as.character(range(d[competition=="EPL" & season=="2025-2026"]$md)), "\n")
-# position for subs is 'Substitute': use the player's modal starting position in the training season
+# position for subs is 'Substitute': use the player's modal starting position over ALL loaded seasons,
+# test season included, so the position-mean baseline sees a little of 2025-26 (disclosed in
+# pannaverse docs/plans/PLAYER-STAT-MODEL.md)
 pos <- d[position != "Substitute", .N, by = .(player_id, position)][order(-N)][, .SD[1], by = player_id][, .(player_id, pos = position)]
 d <- merge(d, pos, by = "player_id", all.x = TRUE); d[is.na(pos), pos := "Unknown"]
 tr <- d[competition == "EPL" & season == "2024-2025"]

@@ -80,8 +80,12 @@
                 by = c("match_id", "player_id"), all.x = TRUE)
   fold[is.na(pre), pre := 0]
   fold[, value := net_goals - ng_recon - pre]   # what folding added to this row
+  # A row with nothing folded in still leaves float noise (~1e-16) in this
+  # remainder; a plain `> 0` kept those as rows, a different set each run
+  # (1,633 of 9,143 in 2015-16). 1e-12 is far under `tol`, so the gates below
+  # are unaffected.
   out <- rbind(named,
-               fold[abs(value) > 0, .(match_id, player_id, category = "Share of unlisted team-mates", value)],
+               fold[abs(value) > 1e-12, .(match_id, player_id, category = "Share of unlisted team-mates", value)],
                pub[ng_recon != 0, .(match_id, player_id, category = "Anchor to the real goal difference", value = ng_recon)])
 
   # The gate. `pre` must equal the sum of the named payments for every player

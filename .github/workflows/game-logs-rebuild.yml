@@ -87,22 +87,16 @@ jobs:
           echo "parts=$(seq 1 "$n" | jq -cs .)" >> "$GITHUB_OUTPUT"
           echo "nparts=$n" >> "$GITHUB_OUTPUT"
 
-  build:
+  # Skills step 01 (+ 01c keeper style) reads only the downloaded Opta data, so
+  # every season part built the same 01_match_stats.rds: 69 copies, 47% of the
+  # 26 Nov run's runner time (run 45739594538). Build it once here and hand it
+  # to the season jobs as an artifact.
+  match-stats:
     needs: plan
     runs-on: ubuntu-latest
     env:
       GITHUB_PAT: ${{ github.token }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.max_parallel || '6') }}
-      matrix:
-        season: ${{ fromJSON(needs.plan.outputs.seasons) }}
-        # Each season is built in several jobs, a share of the leagues each:
-        # a whole season of 2013-16, and even half of 2012-13, ran out of
-        # memory on the 16 GB runner (memory builds up league by league). The
-        # EPR dry run joins the parts back into one file per season.
-        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -204,6 +198,133 @@ jobs:
           EOF
           Rscript /tmp/run_step01.R
           test -f data-raw/cache-skills/01_match_stats.rds || { echo "FATAL: step 01 wrote no 01_match_stats.rds"; exit 1; }
+          for f in 01_match_stats.rds 01_config.rds keeper_style_asof.rds; do
+            test -s "data-raw/cache-skills/$f" || { echo "FATAL: step 01/01c wrote no $f"; exit 1; }
+          done
+          ls -la data-raw/cache-skills/
+
+      - name: Keep the match stats for the season jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skills-step01
+          path: |
+            data-raw/cache-skills/01_match_stats.rds
+            data-raw/cache-skills/01_match_stats.rds.meta.json
+            data-raw/cache-skills/01_config.rds
+            data-raw/cache-skills/keeper_style_asof.rds
+            data-raw/cache-skills/keeper-style.parquet
+            data-raw/cache-skills/keeper-style.csv
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0   # .rds is already compressed
+
+  build:
+    needs: [plan, match-stats]
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_PAT: ${{ github.token }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel || '6') }}
+      matrix:
+        season: ${{ fromJSON(needs.plan.outputs.seasons) }}
+        # Each season is built in several jobs, a share of the leagues each:
+        # a whole season of 2013-16, and even half of 2012-13, ran out of
+        # memory on the 16 GB runner (memory builds up league by league). The
+        # EPR dry run joins the parts back into one file per season.
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup R
+        uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: '4.5.0'
+          use-public-rspm: true
+
+      - name: Setup R dependencies
+        uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          cache-version: 2
+          extra-packages: |
+            any::devtools
+            any::callr
+            any::piggyback
+            any::arrow
+            any::dplyr
+            any::tidyr
+            any::glmnet
+            any::xgboost
+            any::Matrix
+            any::data.table
+            any::DBI
+            any::duckdb
+            any::cli
+          needs: |
+            devtools
+
+      # Same consolidated files the predictions pipeline downloads (10b loads
+      # per-league events and lineups through load_opta_*() itself).
+      - name: Download consolidated Opta data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OPTA_DIR="${{ runner.temp }}/pannadata/opta"
+          mkdir -p "$OPTA_DIR"
+          for f in opta_player_stats.parquet opta_shots.parquet opta_shot_events.parquet \
+                   opta_events.parquet opta_lineups.parquet opta_fixtures.parquet \
+                   opta_skills.parquet opta_match_stats.parquet opta_xmetrics.parquet \
+                   opta_match_xg.parquet opta_xmetrics_bymatch.parquet \
+                   opta_epr_weekly.parquet opta_psr_weekly.parquet opta-catalog.json; do
+            gh release download opta-latest --repo peteowen1/pannadata --pattern "$f" --dir "$OPTA_DIR" \
+              && echo "  Downloaded $f" || echo "  Skipped $f (not found)"
+          done
+          # The WPA ledger's XI strength reads the as-of career Panna (panna#273); without
+          # it 10b turns the ledger OFF for the whole run. Same source as the weekly run.
+          for f in career_panna.parquet career_panna_asof.parquet; do
+            gh release download ratings-data --repo peteowen1/pannadata --pattern "$f" --dir "$OPTA_DIR" \
+              && echo "  Downloaded $f" || echo "  Skipped $f (not found)"
+          done
+          for f in opta_lineups.parquet opta_fixtures.parquet opta_player_stats.parquet opta-catalog.json \
+                   opta_shot_events.parquet opta_xmetrics_bymatch.parquet career_panna_asof.parquet; do
+            [ -f "$OPTA_DIR/$f" ] || { echo "FATAL: required $f missing"; exit 1; }
+          done
+
+      - name: Download skill caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data-raw/cache-skills data-raw/cache-opta
+          # 07 is required: 10b's spm_overall is the raw-stat seasonal SPM in
+          # cache-opta/07_seasonal_ratings.rds, never the skills 06 copy
+          # (Pete, 2026-11-14). The league offsets feed the game-logs PSV
+          # league offset. 10b no longer reads 06.
+          gh release download predictions-cache --repo peteowen1/pannadata --pattern 07_seasonal_ratings.rds --dir data-raw/cache-opta \
+            || { echo "FATAL: required cache 07_seasonal_ratings.rds missing"; exit 1; }
+          for f in psr_league_offsets.parquet; do
+            gh release download predictions-cache --repo peteowen1/pannadata --pattern "$f" --dir data-raw/cache-skills \
+              || { echo "FATAL: required cache $f missing"; exit 1; }
+          done
+          for f in 02b_decay_params.rds 03_skill_spm.rds; do
+            gh release download predictions-cache --repo peteowen1/pannadata --pattern "$f" --dir data-raw/cache-skills \
+              || echo "  WARNING: optional $f not found"
+          done
+
+      # 10b reads cache-skills/01_match_stats.rds (and 01c's keeper style) for
+      # PSV, built once by the match-stats job.
+      - name: Download match stats (skills step 01, built once)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: skills-step01
+          path: data-raw/cache-skills
+
+      - name: Check the match stats arrived
+        run: |
+          for f in 01_match_stats.rds 01_config.rds keeper_style_asof.rds; do
+            test -s "data-raw/cache-skills/$f" || { echo "FATAL: $f missing after download"; exit 1; }
+          done
 
       - name: Build game logs for ${{ matrix.season }} (part ${{ matrix.part }})
         env:
