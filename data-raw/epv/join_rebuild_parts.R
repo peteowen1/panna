@@ -6,7 +6,7 @@
 # Usage (from panna/):  Rscript data-raw/epv/join_rebuild_parts.R <artifacts_dir> <pack_dir>
 # Exit 1 if any season is missing a part: a partial season must never be packed.
 # Usually run by fetch_rebuild_parts.sh.
-suppressMessages({library(arrow); library(data.table)})
+suppressMessages({library(arrow); library(data.table); devtools::load_all(quiet = TRUE)})
 a <- commandArgs(TRUE)
 if (length(a) != 2L) stop("usage: join_rebuild_parts.R <artifacts_dir> <pack_dir>")
 src <- a[1]; dst <- a[2]
@@ -29,7 +29,11 @@ for (s in sort(unique(info$season))) {
                     s, paste(got, collapse = ","), paste(np, collapse = "/")))
     bad <- c(bad, s); next
   }
-  for (k in c("game_logs", "ng_breakdown", "ng_player_breakdown")) {
+  # ng_player_breakdown is NOT stacked: each part totals only its own leagues, so a
+  # player who played in two parts' leagues would get two partial rows (the pack
+  # script's player-totals check refuses that). It is rebuilt from the joined
+  # match breakdown with the same function and row groups 10b uses.
+  for (k in c("game_logs", "ng_breakdown")) {
     x <- info[season == s & kind == k & !empty]
     if (!nrow(x)) { cat(sprintf("%s %s: no non-empty parts\n", s, k)); next }
     d <- rbindlist(lapply(x$f, function(f) as.data.table(read_parquet(f))), use.names = TRUE, fill = TRUE)
@@ -40,6 +44,13 @@ for (s in sort(unique(info$season))) {
     out <- file.path(dst, sprintf("%s_%s.parquet", k, s))
     write_parquet(d, out)
     cat(sprintf("%s %s: %d part file(s), %d rows -> %s\n", s, k, nrow(x), nrow(d), basename(out)))
+    if (k == "ng_breakdown") {
+      pl <- .ng_breakdown_players(d)
+      out_pl <- file.path(dst, sprintf("ng_player_breakdown_%s.parquet", s))
+      write_parquet(pl, out_pl, chunk_size = 5000L)
+      cat(sprintf("%s ng_player_breakdown: rebuilt from the joined breakdown, %d rows, %d players -> %s\n",
+                  s, nrow(pl), uniqueN(pl$player_id), basename(out_pl)))
+    }
   }
 }
 if (length(bad)) { message("FAILED seasons: ", paste(unique(bad), collapse = " ")); quit(status = 1) }
