@@ -23,6 +23,8 @@ if [ $# -gt 0 ]; then seasons="$*"; else
   seasons=$(gh api "repos/peteowen1/panna/actions/runs/$run_id/artifacts?per_page=100" --paginate \
     -q '.artifacts[].name | select(startswith("game-logs-")) | capture("game-logs-(?<s>[0-9]{4}-[0-9]{4})").s' | sort -u | tr '\n' ' ')
 fi
+[ -n "${seasons// /}" ] || { echo "no seasons resolved for run $run_id: stop"; exit 1; }
+for s in $seasons; do [[ "$s" =~ ^[0-9]{4}-[0-9]{4}$ ]] || { echo "bad season label '$s': stop"; exit 1; }; done
 echo "seasons: $seasons"
 for s in $seasons; do
   gh run download "$run_id" -R peteowen1/panna -p "game-logs-$s-*" -D "$dest/parts/$s"
@@ -36,6 +38,9 @@ xm="$dest/published/opta_xmetrics_bymatch.parquet"
 gh release download opta-latest -R peteowen1/pannadata -p opta_xmetrics_bymatch.parquet -D "$dest/published" --clobber
 cov_fail=""
 for s in $seasons; do
+  for f in "$dest/pack/game_logs_$s.parquet" "$dest/published/game_logs_$s.parquet"; do
+    [ -s "$f" ] || { echo "missing $f: stop"; exit 1; }
+  done
   echo "== coverage $s"
   R data-raw/match-predictions-opta/check_game_logs_coverage.R \
     --new "$dest/pack/game_logs_$s.parquet" --old "$dest/published/game_logs_$s.parquet" --xmetrics "$xm" \

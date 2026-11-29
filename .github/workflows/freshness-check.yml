@@ -1,0 +1,48 @@
+name: Published-files freshness
+
+# Fails when a published file falls behind what has been played (panna#504): every
+# pipeline can be green while career_panna, a weekly snapshot or one league's game
+# logs go stale. Reads only, publishes nothing, needs no secrets (pannadata's
+# releases are public). Daily at 21:30 UTC = 8:30am Sydney (AEDT), after the nightly
+# and the blog build; a failed run emails like any other.
+
+on:
+  schedule:
+    - cron: '30 21 * * *'
+  workflow_dispatch:
+    inputs:
+      today:
+        description: 'Pretend today is this date (YYYY-MM-DD) to test the failure path'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUT_TODAY: ${{ inputs.today || '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install duckdb
+        run: pip install duckdb
+
+      - name: Check published files
+        run: |
+          if [ -n "$INPUT_TODAY" ]; then
+            python data-raw/check_published_freshness.py --today "$INPUT_TODAY"
+          else
+            python data-raw/check_published_freshness.py
+          fi

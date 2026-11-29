@@ -1,0 +1,136 @@
+"""Fail when a published panna file falls behind what has been played (panna#504).
+
+Every run can be green while a published file goes stale: on 2026-11-15 career_panna.parquet
+was 28 days old, the newest EPR snapshot 9 days old and MLS/ARG/BRA game logs 46 days behind.
+This reads each file's own date column where it has one (DuckDB over HTTP range requests, so
+the 900 MB weekly files are not downloaded), or the release asset's upload time where it has
+none, and compares it with an allowed lag. Game logs are checked per league against the newest
+Played fixture of the same competition in opta_fixtures.parquet.
+
+Usage (from panna/):  python data-raw/check_published_freshness.py [--today YYYY-MM-DD]
+  --today  pretend today is this date (to test the failure path)
+Exit 1 when any file is past its allowed lag, or a game-log league trails its fixtures.
+Allowed lags follow each file's schedule (daily nightly, weekly Wed/Mon jobs, monthly as-of);
+change them in CHECKS / GAME_LOG_LAG_DAYS.
+"""
+import argparse
+import datetime as dt
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import duckdb
+
+BASE = "https://github.com/peteowen1/pannadata/releases/download"
+GAME_LOG_LAG_DAYS = 3        # a league's newest game-log match vs its newest Played fixture
+GAME_LOG_FILES = ["game_logs_2025-2026.parquet", "game_logs_2026-2027.parquet"]  # calendar leagues sit in 2025-26
+RECENT_DAYS = 30             # only leagues with a Played fixture this recent must keep up
+
+# (release, file, date column or None for the asset upload time, allowed lag in days, why)
+CHECKS = [
+    ("opta-latest", "opta_fixtures.parquet", "match_date", 3, "daily scrape; newest Played fixture anywhere"),
+    ("opta-latest", "opta_epr_weekly.parquet", "snapshot_date", 8, "epr-weekly-snapshot.yml, Wednesdays"),
+    ("opta-latest", "opta_psr_weekly.parquet", "snapshot_date", 8, "psr-weekly-snapshot.yml, Wednesdays"),
+    ("ratings-data", "career_panna.parquet", None, 8, "career-panna.yml, Mondays"),
+    ("ratings-data", "career_panna_asof.parquet", "ref_date", 40, "career-panna-asof.yml, 2nd of the month"),
+    ("ratings-data", "seasonal_xrapm.parquet", None, 3, "opta-pipeline.yml, nightly"),
+    ("blog-latest", "team_strength.parquet", None, 3, "predictions nightly"),
+    ("blog-latest", "match_predictions.parquet", None, 3, "predictions nightly"),
+]
+
+
+def league_map():
+    """panna league code -> Opta competition name, read from R/opta_loaders.R (one source)."""
+    src = (Path(__file__).resolve().parent.parent / "R" / "opta_loaders.R").read_text(encoding="utf-8")
+    block = src[src.index("OPTA_LEAGUES <- c("):]
+    block = block[: block.index("\n)")]
+    return dict(re.findall(r'^\s*(\w+)\s*=\s*"([^"]+)"', block, flags=re.M))
+
+
+def asset_times(release):
+    out = subprocess.run(["gh", "release", "view", release, "-R", "peteowen1/pannadata", "--json", "assets"],
+                         capture_output=True, text=True, check=True).stdout
+    return {a["name"]: dt.datetime.fromisoformat(a["updatedAt"].replace("Z", "+00:00")).date()
+            for a in json.loads(out)["assets"]}
+
+
+def as_date(v):
+    if isinstance(v, dt.datetime):
+        return v.date()
+    if isinstance(v, dt.date):
+        return v
+    return dt.date.fromisoformat(str(v)[:10])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--today")
+    a = ap.parse_args()
+    today = dt.date.fromisoformat(a.today) if a.today else dt.datetime.now(dt.timezone.utc).date()
+    con = duckdb.connect()
+    con.execute("INSTALL httpfs; LOAD httpfs;")
+    times = {}
+    fails = []
+
+    print(f"freshness check, today {today} (UTC)\n")
+    print(f"{'file':34} {'newest':>10} {'days':>5} {'allowed':>7}  source")
+    for rel, f, col, lag, why in CHECKS:
+        if col:
+            v = con.execute(f"SELECT max({col}) FROM read_parquet('{BASE}/{rel}/{f}')"
+                            + (" WHERE match_status = 'Played'" if f == "opta_fixtures.parquet" else "")).fetchone()[0]
+            newest, src = (as_date(v) if v is not None else None), col
+        else:
+            if rel not in times:
+                times[rel] = asset_times(rel)
+            newest, src = times[rel].get(f), "upload time"
+        if newest is None:
+            print(f"{f:34} {'MISSING':>10} {'':>5} {lag:>7}  {why}")
+            fails.append(f"{f}: missing or empty")
+            continue
+        age = (today - newest).days
+        flag = "  <-- STALE" if age > lag else ""
+        print(f"{f:34} {newest.isoformat():>10} {age:>5} {lag:>7}  {src}; {why}{flag}")
+        if age > lag:
+            fails.append(f"{f}: {age} days old, allowed {lag}")
+
+    # Game logs per league vs the newest Played fixture of the same competition.
+    lm = league_map()
+    union = " UNION ALL ".join(f"SELECT league, match_date FROM read_parquet('{BASE}/blog-latest/{g}')"
+                               for g in GAME_LOG_FILES)
+    gl = dict(con.execute(f"SELECT league, max(match_date) FROM ({union}) GROUP BY 1").fetchall())
+    fx = dict(con.execute(f"SELECT competition, max(match_date) FROM read_parquet('{BASE}/opta-latest/opta_fixtures.parquet') "
+                          f"WHERE match_status = 'Played' GROUP BY 1").fetchall())
+    print(f"\ngame logs per league (newest match in {' + '.join(GAME_LOG_FILES)} vs newest Played fixture; "
+          f"allowed lag {GAME_LOG_LAG_DAYS} days; leagues with no fixture in {RECENT_DAYS} days are skipped)")
+    print(f"{'league':7} {'competition':28} {'game logs':>10} {'fixtures':>10} {'behind':>6}")
+    n_checked = 0
+    for lg in sorted(gl):
+        comp = lm.get(lg)
+        if comp is None:
+            print(f"{lg:7} {'(no Opta mapping)':28}")
+            fails.append(f"game logs league {lg}: not in OPTA_LEAGUES")
+            continue
+        g, f = as_date(gl[lg]), (as_date(fx[comp]) if comp in fx else None)
+        if f is None or (today - f).days > RECENT_DAYS:
+            continue
+        n_checked += 1
+        behind = (f - g).days
+        flag = "  <-- BEHIND" if behind > GAME_LOG_LAG_DAYS else ""
+        print(f"{lg:7} {comp:28} {g.isoformat():>10} {f.isoformat():>10} {behind:>6}{flag}")
+        if behind > GAME_LOG_LAG_DAYS:
+            fails.append(f"game logs {lg}: {behind} days behind its fixtures")
+    if n_checked == 0:
+        fails.append("game logs: no league was checked (empty files or no recent fixtures)")
+
+    if fails:
+        print(f"\nFAIL ({len(fails)}):")
+        for x in fails:
+            print(f"  - {x}")
+        sys.exit(1)
+    print(f"\nOK: {len(CHECKS)} files and {n_checked} game-log leagues within their allowed lag")
+
+
+if __name__ == "__main__":
+    main()
