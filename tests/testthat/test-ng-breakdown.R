@@ -34,6 +34,16 @@ test_that("parts add up to published net_goals, with fold and anchor as their ow
   expect_equal(out[player_id == "q1" & category == "Stopping shots", value], -0.20)
 })
 
+test_that("float noise in the fold remainder is not a row", {
+  f <- ng_bd_fixture()
+  # q1's team has no unlisted players, so nothing is folded to q1; 1e-16 stands
+  # in for the rounding left by net_goals - ng_recon - pre.
+  f$pub[player_id == "q1", net_goals := net_goals + 1e-16]
+  out <- .ng_breakdown(f$pay, f$pre, f$pub)
+  expect_equal(nrow(out[player_id == "q1" & category == "Share of unlisted team-mates"]), 0L)
+  expect_equal(out[player_id == "p1" & category == "Share of unlisted team-mates", value], 0.03)
+})
+
 test_that("a fold that does not match the unlisted players' value is refused", {
   f <- ng_bd_fixture()
   f$pub[player_id == "p1", net_goals := net_goals + 0.01]   # extra value from nowhere

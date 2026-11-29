@@ -1,3 +1,15 @@
+# panna (development version)
+
+- Net goals breakdown: a "Share of unlisted team-mates" row now needs more than 1e-12 goals, not
+  more than 0. Float rounding left ~1e-16 rows for players with nothing folded to them, a
+  different set on each run (1,633 of 9,143 such rows in 2015-16). Totals move by under 1e-12.
+- `game-logs-rebuild.yml` builds skills step 01 once in its own job instead of in every season
+  part (47% of the 26 Nov run's runner time). Tested on 2015-16 against main's workflow: game logs
+  identical, season jobs 12-13 min instead of 19-28.
+- New: `data-raw/check_published_freshness.py` with a daily `freshness-check.yml` (issue #504),
+  and `data-raw/epv/fetch_rebuild_parts.sh` (with `join_rebuild_parts.R` and
+  `compare_rebuilt_game_logs.R`) to check a rebuild against the published game logs.
+
 # panna 0.3.135
 
 - CI: every job that reads `WORKFLOW_PAT` now takes it from the `cross-repo` GitHub Environment,
