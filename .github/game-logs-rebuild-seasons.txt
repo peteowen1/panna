@@ -1,0 +1,3 @@
+# Test of the build-step-01-once change (429115f56): one season, compared with a
+# control run of main's workflow on the same season.
+2015-2016
