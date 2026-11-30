@@ -8,7 +8,8 @@ aggregate_player_game_epv(
   spadl_with_epv,
   lineups = NULL,
   position_center = FALSE,
-  include_lineup_only = FALSE
+  include_lineup_only = FALSE,
+  event_players = NULL
 )
 }
 \arguments{
@@ -25,6 +26,11 @@ Default \code{FALSE}.}
 \item{include_lineup_only}{Logical; also return a row (EPV 0) for each player
 with lineup minutes in a covered match who has no action, reception or duel
 blame (panna#540). Default \code{FALSE}; the game-logs export (10b) sets it.}
+
+\item{event_players}{Required with \code{include_lineup_only}: the
+(match_id, player_id) pairs that appear in the raw event feed. Only those
+lineup players get a row; one with minutes but no event under that id is an
+id mismatch, not a player who did nothing.}
 }
 \value{
 A data.table with one row per player per match:

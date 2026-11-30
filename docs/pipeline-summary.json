@@ -3,18 +3,62 @@
  "doc_path": "docs/PIPELINE.md",
  "title": "panna pipeline",
  "about": "How the football ratings and match predictions get built on GitHub Actions: four workflows. Three are started by the daily Opta scrape in the pannadata repo: the Predictions Pipeline builds the match predictions and the blog's game logs and publishes them; the Opta RAPM/SPM Pipeline refits the player ratings and publishes them; the EPV/WPA Model Training workflow scores shots and passes and publishes the xMetrics files. The Skills Seasonal Build runs weekly on its own and publishes the skill ratings tables. The pannadata repo's pipeline guide covers the scrape before these and the blog data build after them. Each workflow is timed on its own; runs are not stitched across repos.",
- "newest_run_utc": "2026-11-24T16:01:18Z",
- "newest_run_sydney": "25 Nov 2026, 3:01am",
+ "newest_run_utc": "2026-11-29T14:31:46Z",
+ "newest_run_sydney": "30 Nov 2026, 1:31am",
  "pipelines": [
   {
    "name": "Predictions Pipeline",
    "workflow": "predictions-pipeline.yml",
    "about": "Rebuilds the match statistics, refits the goals and outcome models, predicts every upcoming fixture, builds the blog's game logs, action equity and team strength files, then publishes everything to the predictions-latest and blog-latest releases. Only runs on the main branch that were started by the daily scrape or the weekly schedule are counted; manual and branch test runs are left out.",
    "triggers": "The pannadata repo's daily Opta scrape sends opta-scrape-complete when it finishes; a weekly schedule (Wednesday 7pm Sydney time in summer) is the backstop. When it succeeds it sends predictions-complete to the pannadata repo, which starts the blog data build there.",
-   "median_s": 3717.0,
-   "min_s": 2837.0,
-   "max_s": 3859.0,
+   "median_s": 3711.0,
+   "min_s": 3649.0,
+   "max_s": 3861.0,
    "runs": [
+    {
+     "id": 46273313129,
+     "url": "https://github.com/peteowen1/panna/actions/runs/46273313129",
+     "event": "repository_dispatch",
+     "branch": "main",
+     "title": "opta-scrape-complete",
+     "started_utc": "2026-11-29T14:31:46Z",
+     "started_sydney": "30 Nov 2026, 1:31am",
+     "wall_s": 3649.0,
+     "queued_s": 5.0
+    },
+    {
+     "id": 46154451544,
+     "url": "https://github.com/peteowen1/panna/actions/runs/46154451544",
+     "event": "repository_dispatch",
+     "branch": "main",
+     "title": "opta-scrape-complete",
+     "started_utc": "2026-11-28T14:23:57Z",
+     "started_sydney": "29 Nov 2026, 1:23am",
+     "wall_s": 3861.0,
+     "queued_s": 3.0
+    },
+    {
+     "id": 45846823887,
+     "url": "https://github.com/peteowen1/panna/actions/runs/45846823887",
+     "event": "repository_dispatch",
+     "branch": "main",
+     "title": "opta-scrape-complete",
+     "started_utc": "2026-11-26T15:13:02Z",
+     "started_sydney": "27 Nov 2026, 2:13am",
+     "wall_s": 3711.0,
+     "queued_s": 3.0
+    },
+    {
+     "id": 45676255256,
+     "url": "https://github.com/peteowen1/panna/actions/runs/45676255256",
+     "event": "schedule",
+     "branch": "main",
+     "title": "Predictions Pipeline",
+     "started_utc": "2026-11-25T18:32:51Z",
+     "started_sydney": "26 Nov 2026, 5:32am",
+     "wall_s": 3703.0,
+     "queued_s": 2.0
+    },
     {
      "id": 45432220071,
      "url": "https://github.com/peteowen1/panna/actions/runs/45432220071",
@@ -25,50 +69,6 @@
      "started_sydney": "25 Nov 2026, 3:01am",
      "wall_s": 3717.0,
      "queued_s": 3.0
-    },
-    {
-     "id": 45322251827,
-     "url": "https://github.com/peteowen1/panna/actions/runs/45322251827",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-24T03:50:30Z",
-     "started_sydney": "24 Nov 2026, 2:50pm",
-     "wall_s": 2837.0,
-     "queued_s": 2.0
-    },
-    {
-     "id": 45310645997,
-     "url": "https://github.com/peteowen1/panna/actions/runs/45310645997",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-24T02:12:30Z",
-     "started_sydney": "24 Nov 2026, 1:12pm",
-     "wall_s": 3859.0,
-     "queued_s": 11.0
-    },
-    {
-     "id": 45299750933,
-     "url": "https://github.com/peteowen1/panna/actions/runs/45299750933",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-24T00:45:34Z",
-     "started_sydney": "24 Nov 2026, 11:45am",
-     "wall_s": 3640.0,
-     "queued_s": 3.0
-    },
-    {
-     "id": 45219052748,
-     "url": "https://github.com/peteowen1/panna/actions/runs/45219052748",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-23T16:39:59Z",
-     "started_sydney": "24 Nov 2026, 3:39am",
-     "wall_s": 3784.0,
-     "queued_s": 2.0
     }
    ],
    "jobs": [
@@ -76,11 +76,11 @@
      "name": "predict",
      "about": "One job: download the Opta tables, ratings and caches, rebuild the match stats, run the 20-odd prediction stages in order, publish, then start the blog build",
      "legs": 1,
-     "median_s": 3717.0,
-     "min_s": 2837.0,
-     "max_s": 3859.0,
-     "leg_median_s": 3717.0,
-     "slowest_leg_median_s": 3717.0,
+     "median_s": 3711.0,
+     "min_s": 3649.0,
+     "max_s": 3861.0,
+     "leg_median_s": 3711.0,
+     "slowest_leg_median_s": 3711.0,
      "runs_seen": 5,
      "steps": [
       {
@@ -89,8 +89,18 @@
        "source": "builtin",
        "median_s": 2.0,
        "min_s": 2.0,
-       "max_s": 3.0,
+       "max_s": 2.0,
        "n": 5,
+       "of": 5
+      },
+      {
+       "name": "Require WORKFLOW_PAT on main/dev",
+       "about": null,
+       "source": "none",
+       "median_s": 0.0,
+       "min_s": 0.0,
+       "max_s": 0.0,
+       "n": 1,
        "of": 5
       },
       {
@@ -109,7 +119,7 @@
        "source": "config",
        "median_s": 3.0,
        "min_s": 3.0,
-       "max_s": 5.0,
+       "max_s": 4.0,
        "n": 5,
        "of": 5
       },
@@ -117,9 +127,9 @@
        "name": "Setup R",
        "about": "Installs R 4.5.0",
        "source": "config",
-       "median_s": 32.0,
-       "min_s": 28.0,
-       "max_s": 317.0,
+       "median_s": 24.0,
+       "min_s": 24.0,
+       "max_s": 28.0,
        "n": 5,
        "of": 5
       },
@@ -127,9 +137,9 @@
        "name": "Setup R dependencies",
        "about": "Installs the R packages the pipeline needs (devtools, arrow, dplyr, xgboost, glmnet, duckdb and others), from a cache when it can",
        "source": "config",
-       "median_s": 54.0,
-       "min_s": 51.0,
-       "max_s": 226.0,
+       "median_s": 51.0,
+       "min_s": 47.0,
+       "max_s": 52.0,
        "n": 5,
        "of": 5
       },
@@ -137,9 +147,9 @@
        "name": "Download consolidated Opta data",
        "about": "Downloads the consolidated Opta tables (player stats, shots, events, lineups, fixtures, skills, xMetrics and others) from the pannadata opta-latest release, and the career panna ratings from ratings-data; fails if a required one is missing",
        "source": "config",
-       "median_s": 82.0,
-       "min_s": 33.0,
-       "max_s": 334.0,
+       "median_s": 33.0,
+       "min_s": 24.0,
+       "max_s": 62.0,
        "n": 5,
        "of": 5
       },
@@ -147,9 +157,9 @@
        "name": "Download prediction caches",
        "about": "Downloads the saved results of the earlier rating steps (the seasonal ratings and similar files) from the pannadata predictions-cache release, trying each three times; fails if a required one is missing",
        "source": "config",
-       "median_s": 6.0,
+       "median_s": 4.0,
        "min_s": 4.0,
-       "max_s": 7.0,
+       "max_s": 6.0,
        "n": 5,
        "of": 5
       },
@@ -157,9 +167,9 @@
        "name": "Rebuild match stats (skills step 01)",
        "about": "Runs the first step of the estimated-skills pipeline (and the keeper-style step) to rebuild each player's per-match stats from the fresh Opta tables, and the smaller copies later steps read to save memory",
        "source": "config",
-       "median_s": 681.0,
-       "min_s": 551.0,
-       "max_s": 829.0,
+       "median_s": 808.0,
+       "min_s": 770.0,
+       "max_s": 825.0,
        "n": 5,
        "of": 5
       },
@@ -167,9 +177,9 @@
        "name": "Run predictions pipeline",
        "about": "Runs data-raw/match-predictions-opta/run_predictions_opta.R: every prediction stage from fixture results to the publish (stages in the next table)",
        "source": "config",
-       "median_s": 2495.0,
-       "min_s": 2068.0,
-       "max_s": 2893.0,
+       "median_s": 2776.0,
+       "min_s": 2721.0,
+       "max_s": 2895.0,
        "n": 5,
        "of": 5
       },
@@ -179,7 +189,7 @@
        "source": "config",
        "median_s": 0.0,
        "min_s": 0.0,
-       "max_s": 0.0,
+       "max_s": 1.0,
        "n": 5,
        "of": 5
       },
@@ -209,7 +219,7 @@
        "source": "config",
        "median_s": 3.0,
        "min_s": 3.0,
-       "max_s": 4.0,
+       "max_s": 3.0,
        "n": 5,
        "of": 5
       },
@@ -248,170 +258,170 @@
       "the stages of the predictions pipeline": [
        {
         "name": "1: compute_match_stats",
-        "median_s": 577.419522,
-        "min_s": 464.114995,
-        "max_s": 705.679979,
+        "median_s": 685.675617,
+        "min_s": 653.658495,
+        "max_s": 701.336255,
         "n": 5
        },
        {
         "name": "1c: keeper_style",
-        "median_s": 101.43992,
-        "min_s": 85.172457,
-        "max_s": 120.184202,
+        "median_s": 119.733167,
+        "min_s": 113.636129,
+        "max_s": 120.189048,
         "n": 5
        },
        {
         "name": "1: build_fixture_results",
-        "median_s": 69.903977,
-        "min_s": 57.384918,
-        "max_s": 84.426506,
+        "median_s": 81.93189,
+        "min_s": 80.27135,
+        "max_s": 86.839698,
         "n": 5
        },
        {
         "name": "1b: refresh_wc2026_squads",
-        "median_s": 19.642637,
-        "min_s": 16.1646,
-        "max_s": 22.343486,
+        "median_s": 21.860261,
+        "min_s": 21.258693,
+        "max_s": 22.424702,
         "n": 5
        },
        {
         "name": "2: player_ratings_to_team",
-        "median_s": 260.85453,
-        "min_s": 225.732865,
-        "max_s": 313.776727,
+        "median_s": 299.514986,
+        "min_s": 296.333769,
+        "max_s": 301.683984,
         "n": 5
        },
        {
         "name": "2b: team_skill_features",
         "median_s": 197.628075,
-        "min_s": 135.8271,
-        "max_s": 220.794789,
+        "min_s": 176.91311,
+        "max_s": 222.399264,
         "n": 5
        },
        {
         "name": "3: team_rolling_features",
-        "median_s": 12.215466,
-        "min_s": 8.392504,
-        "max_s": 14.4536,
+        "median_s": 12.940544,
+        "min_s": 11.585225,
+        "max_s": 14.812089,
         "n": 5
        },
        {
         "name": "4: build_match_dataset",
-        "median_s": 9.844813,
-        "min_s": 7.938544,
-        "max_s": 10.520494,
+        "median_s": 10.294291,
+        "min_s": 10.200951,
+        "max_s": 10.635846,
         "n": 5
        },
        {
         "name": "5: fit_goals_model",
-        "median_s": 200.284404,
-        "min_s": 149.035191,
-        "max_s": 275.604442,
+        "median_s": 268.437751,
+        "min_s": 230.874066,
+        "max_s": 272.268907,
         "n": 5
        },
        {
         "name": "4b: export_match_features",
-        "median_s": 3.594587,
-        "min_s": 3.016607,
-        "max_s": 3.833407,
+        "median_s": 3.906358,
+        "min_s": 3.6523,
+        "max_s": 4.080969,
         "n": 5
        },
        {
         "name": "6: fit_outcome_model",
-        "median_s": 166.339261,
-        "min_s": 126.666541,
-        "max_s": 229.972081,
+        "median_s": 219.891086,
+        "min_s": 180.0087,
+        "max_s": 228.66279,
         "n": 5
        },
        {
         "name": "7: predict_fixtures",
-        "median_s": 47.370847,
+        "median_s": 44.007448,
         "min_s": 42.956393,
-        "max_s": 68.559624,
+        "max_s": 51.593355,
         "n": 5
        },
        {
         "name": "7b: snapshot_predictions",
-        "median_s": 3.087054,
-        "min_s": 2.618186,
-        "max_s": 10.951283,
+        "median_s": 2.618186,
+        "min_s": 2.192587,
+        "max_s": 3.017889,
         "n": 5
        },
        {
         "name": "8: evaluate_model",
-        "median_s": 4.65542,
-        "min_s": 4.238125,
-        "max_s": 5.217099,
+        "median_s": 5.082259,
+        "min_s": 4.959764,
+        "max_s": 5.271516,
         "n": 5
        },
        {
         "name": "9: upload_predictions",
-        "median_s": 0.90845,
-        "min_s": 0.800461,
-        "max_s": 0.946946,
+        "median_s": 0.820402,
+        "min_s": 0.790597,
+        "max_s": 0.922312,
         "n": 5
        },
        {
         "name": "10: export_blog_data",
-        "median_s": 6.416316,
-        "min_s": 4.832648,
-        "max_s": 7.242663,
+        "median_s": 6.948378,
+        "min_s": 6.28071,
+        "max_s": 7.180318,
         "n": 5
        },
        {
         "name": "10b: export_game_logs",
-        "median_s": 1117.47352,
-        "min_s": 963.158562,
-        "max_s": 1273.589972,
+        "median_s": 1253.64408,
+        "min_s": 1232.822081,
+        "max_s": 1309.886604,
         "n": 5
        },
        {
         "name": "10c: export_equity",
-        "median_s": 109.423419,
-        "min_s": 100.080931,
-        "max_s": 115.999197,
+        "median_s": 112.543754,
+        "min_s": 109.423419,
+        "max_s": 118.433873,
         "n": 5
        },
        {
         "name": "10d: export_shootout_wpa",
-        "median_s": 3.949454,
-        "min_s": 3.059983,
-        "max_s": 4.790166,
+        "median_s": 4.437112,
+        "min_s": 3.372184,
+        "max_s": 4.896234,
         "n": 5
        },
        {
         "name": "10e: export_keeper_style",
-        "median_s": 1.248663,
-        "min_s": 1.166025,
-        "max_s": 1.585669,
+        "median_s": 1.213863,
+        "min_s": 1.161248,
+        "max_s": 1.335822,
         "n": 5
        },
        {
         "name": "12: export_wc2026_blog",
-        "median_s": 1.584964,
-        "min_s": 1.470228,
-        "max_s": 1.727165,
+        "median_s": 1.615137,
+        "min_s": 1.569116,
+        "max_s": 1.740231,
         "n": 5
        },
        {
         "name": "12d: export_domestic_team_strength",
-        "median_s": 98.816598,
-        "min_s": 79.536508,
-        "max_s": 120.69572,
+        "median_s": 114.121291,
+        "min_s": 109.019489,
+        "max_s": 114.90173,
         "n": 5
        },
        {
         "name": "12e: export_cup_pairwise",
-        "median_s": 7.271438,
-        "min_s": 5.807037,
-        "max_s": 9.699263,
+        "median_s": 7.28137,
+        "min_s": 7.245951,
+        "max_s": 7.982244,
         "n": 5
        },
        {
         "name": "13: publish_release_data",
-        "median_s": 122.019034,
-        "min_s": 115.607405,
-        "max_s": 153.942732,
+        "median_s": 119.030499,
+        "min_s": 107.828892,
+        "max_s": 123.781882,
         "n": 5
        }
       ]
@@ -456,9 +466,9 @@
      "jobs": [
       "predict"
      ],
-     "median_s": 3717.0,
-     "min_s": 2837.0,
-     "max_s": 3859.0,
+     "median_s": 3711.0,
+     "min_s": 3649.0,
+     "max_s": 3861.0,
      "slowest": "predict",
      "parallel": false
     }
@@ -471,31 +481,31 @@
      "job": "predict",
      "step": "Run predictions pipeline",
      "about": "Runs data-raw/match-predictions-opta/run_predictions_opta.R: every prediction stage from fixture results to the publish (stages in the next table)",
-     "median_s": 2495.0
+     "median_s": 2776.0
     },
     {
      "job": "predict",
      "step": "Rebuild match stats (skills step 01)",
      "about": "Runs the first step of the estimated-skills pipeline (and the keeper-style step) to rebuild each player's per-match stats from the fresh Opta tables, and the smaller copies later steps read to save memory",
-     "median_s": 681.0
-    },
-    {
-     "job": "predict",
-     "step": "Download consolidated Opta data",
-     "about": "Downloads the consolidated Opta tables (player stats, shots, events, lineups, fixtures, skills, xMetrics and others) from the pannadata opta-latest release, and the career panna ratings from ratings-data; fails if a required one is missing",
-     "median_s": 82.0
+     "median_s": 808.0
     },
     {
      "job": "predict",
      "step": "Setup R dependencies",
      "about": "Installs the R packages the pipeline needs (devtools, arrow, dplyr, xgboost, glmnet, duckdb and others), from a cache when it can",
-     "median_s": 54.0
+     "median_s": 51.0
+    },
+    {
+     "job": "predict",
+     "step": "Download consolidated Opta data",
+     "about": "Downloads the consolidated Opta tables (player stats, shots, events, lineups, fixtures, skills, xMetrics and others) from the pannadata opta-latest release, and the career panna ratings from ratings-data; fails if a required one is missing",
+     "median_s": 33.0
     },
     {
      "job": "predict",
      "step": "Setup R",
      "about": "Installs R 4.5.0",
-     "median_s": 32.0
+     "median_s": 24.0
     }
    ]
   },
@@ -504,10 +514,54 @@
    "workflow": "opta-pipeline.yml",
    "about": "Refits the player ratings from scratch on the latest Opta data: loads and scores the events, builds splints (stretches of play between substitutions and goals), fits RAPM, SPM and xRAPM, and publishes the seasonal ratings to the ratings-data release. Only daily runs on main started by the scrape are counted; manual and branch test runs are left out.",
    "triggers": "The pannadata repo's daily Opta scrape sends opta-scrape-complete when it finishes (the same message starts the Predictions Pipeline). It starts nothing itself: the Predictions Pipeline and the blog data build read the ratings it publishes the next time they run.",
-   "median_s": 7902.0,
-   "min_s": 7692.0,
-   "max_s": 10002.0,
+   "median_s": 7534.0,
+   "min_s": 7070.0,
+   "max_s": 8176.0,
    "runs": [
+    {
+     "id": 46273313065,
+     "url": "https://github.com/peteowen1/panna/actions/runs/46273313065",
+     "event": "repository_dispatch",
+     "branch": "main",
+     "title": "opta-scrape-complete",
+     "started_utc": "2026-11-29T14:31:46Z",
+     "started_sydney": "30 Nov 2026, 1:31am",
+     "wall_s": 7070.0,
+     "queued_s": 5.0
+    },
+    {
+     "id": 46154451528,
+     "url": "https://github.com/peteowen1/panna/actions/runs/46154451528",
+     "event": "repository_dispatch",
+     "branch": "main",
+     "title": "opta-scrape-complete",
+     "started_utc": "2026-11-28T14:23:57Z",
+     "started_sydney": "29 Nov 2026, 1:23am",
+     "wall_s": 7534.0,
+     "queued_s": 3.0
+    },
+    {
+     "id": 46022574163,
+     "url": "https://github.com/peteowen1/panna/actions/runs/46022574163",
+     "event": "repository_dispatch",
+     "branch": "main",
+     "title": "opta-scrape-complete",
+     "started_utc": "2026-11-27T15:10:57Z",
+     "started_sydney": "28 Nov 2026, 2:10am",
+     "wall_s": 8176.0,
+     "queued_s": 3.0
+    },
+    {
+     "id": 45846823784,
+     "url": "https://github.com/peteowen1/panna/actions/runs/45846823784",
+     "event": "repository_dispatch",
+     "branch": "main",
+     "title": "opta-scrape-complete",
+     "started_utc": "2026-11-26T15:13:02Z",
+     "started_sydney": "27 Nov 2026, 2:13am",
+     "wall_s": 7346.0,
+     "queued_s": 3.0
+    },
     {
      "id": 45310646054,
      "url": "https://github.com/peteowen1/panna/actions/runs/45310646054",
@@ -518,50 +572,6 @@
      "started_sydney": "24 Nov 2026, 2:32pm",
      "wall_s": 7811.0,
      "queued_s": 4799.0
-    },
-    {
-     "id": 45299750822,
-     "url": "https://github.com/peteowen1/panna/actions/runs/45299750822",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-24T00:45:33Z",
-     "started_sydney": "24 Nov 2026, 11:45am",
-     "wall_s": 10002.0,
-     "queued_s": 2.0
-    },
-    {
-     "id": 45219052908,
-     "url": "https://github.com/peteowen1/panna/actions/runs/45219052908",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-23T16:40:01Z",
-     "started_sydney": "24 Nov 2026, 3:40am",
-     "wall_s": 7692.0,
-     "queued_s": 4.0
-    },
-    {
-     "id": 45028332700,
-     "url": "https://github.com/peteowen1/panna/actions/runs/45028332700",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-22T13:36:03Z",
-     "started_sydney": "23 Nov 2026, 12:36am",
-     "wall_s": 7902.0,
-     "queued_s": 3.0
-    },
-    {
-     "id": 44973172050,
-     "url": "https://github.com/peteowen1/panna/actions/runs/44973172050",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-22T01:48:34Z",
-     "started_sydney": "22 Nov 2026, 12:48pm",
-     "wall_s": 9452.0,
-     "queued_s": 2.0
     }
    ],
    "jobs": [
@@ -569,11 +579,11 @@
      "name": "opta-pipeline",
      "about": "One job: check inputs are fresh, download the Opta tables, models and caches, run the nine rating steps, publish and save the step caches",
      "legs": 1,
-     "median_s": 7902.0,
-     "min_s": 7692.0,
-     "max_s": 10002.0,
-     "leg_median_s": 7902.0,
-     "slowest_leg_median_s": 7902.0,
+     "median_s": 7534.0,
+     "min_s": 7070.0,
+     "max_s": 8176.0,
+     "leg_median_s": 7534.0,
+     "slowest_leg_median_s": 7534.0,
      "runs_seen": 5,
      "steps": [
       {
@@ -582,8 +592,18 @@
        "source": "builtin",
        "median_s": 3.0,
        "min_s": 2.0,
-       "max_s": 3.0,
+       "max_s": 4.0,
        "n": 5,
+       "of": 5
+      },
+      {
+       "name": "Require WORKFLOW_PAT on main/dev",
+       "about": null,
+       "source": "none",
+       "median_s": 0.0,
+       "min_s": 0.0,
+       "max_s": 0.0,
+       "n": 1,
        "of": 5
       },
       {
@@ -592,7 +612,7 @@
        "source": "config",
        "median_s": 0.0,
        "min_s": 0.0,
-       "max_s": 1.0,
+       "max_s": 0.0,
        "n": 5,
        "of": 5
       },
@@ -600,7 +620,7 @@
        "name": "Checkout repository",
        "about": "Downloads this repo's code onto the machine",
        "source": "config",
-       "median_s": 3.0,
+       "median_s": 5.0,
        "min_s": 3.0,
        "max_s": 7.0,
        "n": 5,
@@ -611,8 +631,8 @@
        "about": "Fails the run early if opta_xmetrics.parquet on the opta-latest release is more than 14 days old, because stale xMetrics would silently empty the rating inputs",
        "source": "config",
        "median_s": 2.0,
-       "min_s": 0.0,
-       "max_s": 3.0,
+       "min_s": 1.0,
+       "max_s": 2.0,
        "n": 5,
        "of": 5
       },
@@ -620,9 +640,9 @@
        "name": "Setup R",
        "about": "Installs R 4.5.0",
        "source": "config",
-       "median_s": 40.0,
-       "min_s": 32.0,
-       "max_s": 169.0,
+       "median_s": 46.0,
+       "min_s": 35.0,
+       "max_s": 61.0,
        "n": 5,
        "of": 5
       },
@@ -630,9 +650,9 @@
        "name": "Setup R dependencies",
        "about": "Installs the R packages the pipeline needs (devtools, arrow, glmnet, xgboost, duckdb and others), from a cache when it can",
        "source": "config",
-       "median_s": 52.0,
-       "min_s": 48.0,
-       "max_s": 123.0,
+       "median_s": 45.0,
+       "min_s": 33.0,
+       "max_s": 58.0,
        "n": 5,
        "of": 5
       },
@@ -640,9 +660,9 @@
        "name": "Download Opta data",
        "about": "Downloads the consolidated Opta tables from opta-latest and the xG, expected-pass and EPV models from the models release",
        "source": "config",
-       "median_s": 18.0,
-       "min_s": 12.0,
-       "max_s": 85.0,
+       "median_s": 24.0,
+       "min_s": 15.0,
+       "max_s": 25.0,
        "n": 5,
        "of": 5
       },
@@ -651,8 +671,8 @@
        "about": "Downloads spm_panel.rds and legacy_spm_asof.parquet from predictions-cache (both built by hand, locally) and fails at once if either is missing, rather than 40 minutes into step 5",
        "source": "config",
        "median_s": 4.0,
-       "min_s": 3.0,
-       "max_s": 14.0,
+       "min_s": 2.0,
+       "max_s": 5.0,
        "n": 5,
        "of": 5
       },
@@ -660,9 +680,9 @@
        "name": "Run Opta RAPM/SPM pipeline",
        "about": "Runs data-raw/player-ratings-opta/run_pipeline_opta.R, steps 1 to 9 (stages in the next table), while a background loop logs memory and saves each finished step's cache to the predictions-cache release",
        "source": "config",
-       "median_s": 7648.0,
-       "min_s": 7292.0,
-       "max_s": 9696.0,
+       "median_s": 7304.0,
+       "min_s": 6905.0,
+       "max_s": 7928.0,
        "n": 5,
        "of": 5
       },
@@ -670,9 +690,9 @@
        "name": "Keep step-07 output as a run artifact",
        "about": "Keeps the seasonal ratings file for 7 days as a downloadable bundle",
        "source": "config",
-       "median_s": 2.0,
+       "median_s": 4.0,
        "min_s": 2.0,
-       "max_s": 3.0,
+       "max_s": 4.0,
        "n": 5,
        "of": 5
       },
@@ -680,9 +700,9 @@
        "name": "Upload caches to predictions-cache release",
        "about": "Uploads every step's saved result (01 to 08, the SPM panel) to the predictions-cache release, so a later run can resume or the other workflows can read them",
        "source": "config",
-       "median_s": 74.0,
-       "min_s": 64.0,
-       "max_s": 94.0,
+       "median_s": 86.0,
+       "min_s": 61.0,
+       "max_s": 95.0,
        "n": 5,
        "of": 5
       },
@@ -702,7 +722,7 @@
        "source": "builtin",
        "median_s": 4.0,
        "min_s": 0.0,
-       "max_s": 6.0,
+       "max_s": 7.0,
        "n": 5,
        "of": 5
       },
@@ -712,7 +732,7 @@
        "source": "builtin",
        "median_s": 0.0,
        "min_s": 0.0,
-       "max_s": 0.0,
+       "max_s": 1.0,
        "n": 5,
        "of": 5
       },
@@ -731,79 +751,79 @@
       "the stages of the rating pipeline": [
        {
         "name": "1: load_data",
-        "median_s": 4588.780759,
-        "min_s": 4405.945902,
-        "max_s": 5857.532776,
+        "median_s": 4346.206409,
+        "min_s": 4122.716024,
+        "max_s": 4721.476244,
         "n": 5
        },
        {
         "name": "2: data_processing",
-        "median_s": 535.990673,
-        "min_s": 466.189187,
-        "max_s": 666.636436,
+        "median_s": 470.906608,
+        "min_s": 460.131348,
+        "max_s": 555.634814,
         "n": 5
        },
        {
         "name": "3: splint_creation",
-        "median_s": 806.694717,
-        "min_s": 795.130346,
-        "max_s": 1053.362162,
+        "median_s": 800.178237,
+        "min_s": 764.11835,
+        "max_s": 840.648213,
         "n": 5
        },
        {
         "name": "4: rapm",
-        "median_s": 108.025965,
-        "min_s": 105.850616,
-        "max_s": 123.419084,
+        "median_s": 107.867353,
+        "min_s": 105.306558,
+        "max_s": 111.653623,
         "n": 5
        },
        {
         "name": "5: spm",
-        "median_s": 518.352255,
-        "min_s": 499.129994,
-        "max_s": 697.929384,
+        "median_s": 512.443969,
+        "min_s": 470.956197,
+        "max_s": 534.210052,
         "n": 5
        },
        {
         "name": "5b: export_spm_coefficients",
         "median_s": 4.431594,
-        "min_s": 4.066083,
-        "max_s": 5.165633,
+        "min_s": 3.992873,
+        "max_s": 4.958425,
         "n": 5
        },
        {
         "name": "6: xrapm",
-        "median_s": 99.639178,
-        "min_s": 91.755952,
-        "max_s": 122.688117,
+        "median_s": 95.298563,
+        "min_s": 91.575256,
+        "max_s": 113.767466,
         "n": 5
        },
        {
         "name": "7: seasonal_ratings",
-        "median_s": 865.01602,
-        "min_s": 804.715672,
-        "max_s": 1025.851263,
+        "median_s": 837.303727,
+        "min_s": 774.593402,
+        "max_s": 907.964832,
         "n": 5
        },
        {
         "name": "7c: team_season_strength",
-        "median_s": 23.90708,
-        "min_s": 23.172105,
-        "max_s": 27.915679,
+        "median_s": 23.592299,
+        "min_s": 22.319578,
+        "max_s": 25.893402,
         "n": 5
        },
        {
         "name": "8: panna_ratings",
-        "median_s": 59.860303,
-        "min_s": 54.623924,
-        "max_s": 74.43005,
+        "median_s": 55.153039,
+        "min_s": 53.131849,
+        "max_s": 66.436385,
         "n": 5
        },
        {
         "name": "9: export_ratings",
-        "median_s": 36.763625,
-        "min_s": 33.78302,
-        "max_s": 38.395417,
+        "median_s": 37.786614,
+        "min_s": 32.170656,
+        "max_s": 43.323344,
         "n": 5
        }
       ]
@@ -831,9 +851,9 @@
      "jobs": [
       "opta-pipeline"
      ],
-     "median_s": 7902.0,
-     "min_s": 7692.0,
-     "max_s": 10002.0,
+     "median_s": 7534.0,
+     "min_s": 7070.0,
+     "max_s": 8176.0,
      "slowest": "opta-pipeline",
      "parallel": false
     }
@@ -846,31 +866,31 @@
      "job": "opta-pipeline",
      "step": "Run Opta RAPM/SPM pipeline",
      "about": "Runs data-raw/player-ratings-opta/run_pipeline_opta.R, steps 1 to 9 (stages in the next table), while a background loop logs memory and saves each finished step's cache to the predictions-cache release",
-     "median_s": 7648.0
+     "median_s": 7304.0
     },
     {
      "job": "opta-pipeline",
      "step": "Upload caches to predictions-cache release",
      "about": "Uploads every step's saved result (01 to 08, the SPM panel) to the predictions-cache release, so a later run can resume or the other workflows can read them",
-     "median_s": 74.0
-    },
-    {
-     "job": "opta-pipeline",
-     "step": "Setup R dependencies",
-     "about": "Installs the R packages the pipeline needs (devtools, arrow, glmnet, xgboost, duckdb and others), from a cache when it can",
-     "median_s": 52.0
+     "median_s": 86.0
     },
     {
      "job": "opta-pipeline",
      "step": "Setup R",
      "about": "Installs R 4.5.0",
-     "median_s": 40.0
+     "median_s": 46.0
+    },
+    {
+     "job": "opta-pipeline",
+     "step": "Setup R dependencies",
+     "about": "Installs the R packages the pipeline needs (devtools, arrow, glmnet, xgboost, duckdb and others), from a cache when it can",
+     "median_s": 45.0
     },
     {
      "job": "opta-pipeline",
      "step": "Download Opta data",
      "about": "Downloads the consolidated Opta tables from opta-latest and the xG, expected-pass and EPV models from the models release",
-     "median_s": 18.0
+     "median_s": 24.0
     }
    ]
   },
@@ -879,10 +899,54 @@
    "workflow": "epv-pipeline.yml",
    "about": "Despite the name, the runs counted here do not retrain any model. They score every player's shots and passes with the models already published (xG and xPass), and publish the results as opta_xmetrics.parquet and opta_xmetrics_bymatch.parquet. Retraining the EPV, xG, xPass and win-probability models is only done by hand (those training steps are skipped in these runs). Counted: runs on main started by the daily scrape or the weekly schedule, at least 30 minutes long.",
    "triggers": "The pannadata repo's daily Opta scrape sends opta-scrape-complete when it finishes (the same message starts the other two panna workflows); a weekly schedule (Monday 5am Sydney time in summer) is the backstop. It starts nothing itself: the Opta RAPM/SPM Pipeline refuses to run if opta_xmetrics.parquet is more than 14 days old, and the game logs read opta_xmetrics_bymatch.parquet.",
-   "median_s": 5971.0,
-   "min_s": 4702.0,
-   "max_s": 6673.0,
+   "median_s": 7744.0,
+   "min_s": 6673.0,
+   "max_s": 8164.0,
    "runs": [
+    {
+     "id": 46273313153,
+     "url": "https://github.com/peteowen1/panna/actions/runs/46273313153",
+     "event": "repository_dispatch",
+     "branch": "main",
+     "title": "opta-scrape-complete",
+     "started_utc": "2026-11-29T14:31:46Z",
+     "started_sydney": "30 Nov 2026, 1:31am",
+     "wall_s": 8164.0,
+     "queued_s": 5.0
+    },
+    {
+     "id": 46154451536,
+     "url": "https://github.com/peteowen1/panna/actions/runs/46154451536",
+     "event": "repository_dispatch",
+     "branch": "main",
+     "title": "opta-scrape-complete",
+     "started_utc": "2026-11-28T14:23:56Z",
+     "started_sydney": "29 Nov 2026, 1:23am",
+     "wall_s": 7906.0,
+     "queued_s": 2.0
+    },
+    {
+     "id": 46022574150,
+     "url": "https://github.com/peteowen1/panna/actions/runs/46022574150",
+     "event": "repository_dispatch",
+     "branch": "main",
+     "title": "opta-scrape-complete",
+     "started_utc": "2026-11-27T15:10:56Z",
+     "started_sydney": "28 Nov 2026, 2:10am",
+     "wall_s": 6865.0,
+     "queued_s": 2.0
+    },
+    {
+     "id": 45846823805,
+     "url": "https://github.com/peteowen1/panna/actions/runs/45846823805",
+     "event": "repository_dispatch",
+     "branch": "main",
+     "title": "opta-scrape-complete",
+     "started_utc": "2026-11-26T15:13:02Z",
+     "started_sydney": "27 Nov 2026, 2:13am",
+     "wall_s": 7744.0,
+     "queued_s": 3.0
+    },
     {
      "id": 45432219490,
      "url": "https://github.com/peteowen1/panna/actions/runs/45432219490",
@@ -893,50 +957,6 @@
      "started_sydney": "25 Nov 2026, 3:01am",
      "wall_s": 6673.0,
      "queued_s": 2.0
-    },
-    {
-     "id": 45322251954,
-     "url": "https://github.com/peteowen1/panna/actions/runs/45322251954",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-24T03:58:54Z",
-     "started_sydney": "24 Nov 2026, 2:58pm",
-     "wall_s": 4702.0,
-     "queued_s": 506.0
-    },
-    {
-     "id": 45310646149,
-     "url": "https://github.com/peteowen1/panna/actions/runs/45310646149",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-24T02:25:07Z",
-     "started_sydney": "24 Nov 2026, 1:25pm",
-     "wall_s": 5625.0,
-     "queued_s": 768.0
-    },
-    {
-     "id": 45299750825,
-     "url": "https://github.com/peteowen1/panna/actions/runs/45299750825",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-24T00:45:33Z",
-     "started_sydney": "24 Nov 2026, 11:45am",
-     "wall_s": 5971.0,
-     "queued_s": 2.0
-    },
-    {
-     "id": 45219052724,
-     "url": "https://github.com/peteowen1/panna/actions/runs/45219052724",
-     "event": "repository_dispatch",
-     "branch": "main",
-     "title": "opta-scrape-complete",
-     "started_utc": "2026-11-23T16:39:59Z",
-     "started_sydney": "24 Nov 2026, 3:39am",
-     "wall_s": 6666.0,
-     "queued_s": 2.0
     }
    ],
    "jobs": [
@@ -944,11 +964,11 @@
      "name": "epv-pipeline",
      "about": "One job: download the Opta events, score every league-season with the published models, combine and publish the xMetrics files",
      "legs": 1,
-     "median_s": 5971.0,
-     "min_s": 4702.0,
-     "max_s": 6673.0,
-     "leg_median_s": 5971.0,
-     "slowest_leg_median_s": 5971.0,
+     "median_s": 7744.0,
+     "min_s": 6673.0,
+     "max_s": 8164.0,
+     "leg_median_s": 7744.0,
+     "slowest_leg_median_s": 7744.0,
      "runs_seen": 5,
      "steps": [
       {
@@ -956,9 +976,19 @@
        "about": "GitHub starts the machine and downloads the actions this job uses",
        "source": "builtin",
        "median_s": 2.0,
-       "min_s": 1.0,
+       "min_s": 2.0,
        "max_s": 3.0,
        "n": 5,
+       "of": 5
+      },
+      {
+       "name": "Require WORKFLOW_PAT on main/dev",
+       "about": null,
+       "source": "none",
+       "median_s": 0.0,
+       "min_s": 0.0,
+       "max_s": 0.0,
+       "n": 1,
        "of": 5
       },
       {
@@ -967,7 +997,7 @@
        "source": "config",
        "median_s": 0.0,
        "min_s": 0.0,
-       "max_s": 1.0,
+       "max_s": 0.0,
        "n": 5,
        "of": 5
       },
@@ -976,8 +1006,8 @@
        "about": "Downloads this repo's code onto the machine",
        "source": "config",
        "median_s": 3.0,
-       "min_s": 2.0,
-       "max_s": 3.0,
+       "min_s": 3.0,
+       "max_s": 4.0,
        "n": 5,
        "of": 5
       },
@@ -985,9 +1015,9 @@
        "name": "Setup R",
        "about": "Installs R",
        "source": "config",
-       "median_s": 32.0,
+       "median_s": 28.0,
        "min_s": 24.0,
-       "max_s": 36.0,
+       "max_s": 35.0,
        "n": 5,
        "of": 5
       },
@@ -995,8 +1025,8 @@
        "name": "Setup R dependencies",
        "about": "Installs the R packages the scripts need, from a cache when it can",
        "source": "config",
-       "median_s": 53.0,
-       "min_s": 49.0,
+       "median_s": 49.0,
+       "min_s": 48.0,
        "max_s": 73.0,
        "n": 5,
        "of": 5
@@ -1006,8 +1036,8 @@
        "about": "Downloads the lineups, fixtures, shot events and catalog, then every per-league events file, from the opta-latest release in the pannadata repo (each events file retried once); a failed events file is recorded and fails the run at the end",
        "source": "config",
        "median_s": 168.0,
-       "min_s": 151.0,
-       "max_s": 455.0,
+       "min_s": 119.0,
+       "max_s": 272.0,
        "n": 5,
        "of": 5
       },
@@ -1015,9 +1045,9 @@
        "name": "Calculate player xMetrics",
        "about": "Runs data-raw/epv/03_calculate_player_xmetrics.R with the published xG and xPass models over every league-season, then 04_export_xmetrics.R and 04b_export_xmetrics_bymatch.R, which combine the results and upload opta_xmetrics.parquet and opta_xmetrics_bymatch.parquet to opta-latest; fails if either file was not produced",
        "source": "config",
-       "median_s": 5416.0,
-       "min_s": 4458.0,
-       "max_s": 6427.0,
+       "median_s": 7529.0,
+       "min_s": 6380.0,
+       "max_s": 7786.0,
        "n": 5,
        "of": 5
       },
@@ -1029,6 +1059,16 @@
        "min_s": 0.0,
        "max_s": 0.0,
        "n": 5,
+       "of": 5
+      },
+      {
+       "name": "Publish scored-shots cache (predictions-cache)",
+       "about": null,
+       "source": "none",
+       "median_s": 7.0,
+       "min_s": 7.0,
+       "max_s": 7.0,
+       "n": 1,
        "of": 5
       },
       {
@@ -1045,7 +1085,7 @@
        "name": "Post Setup R dependencies",
        "about": "Clean-up for an earlier step (saves caches, removes credentials)",
        "source": "builtin",
-       "median_s": 4.0,
+       "median_s": 6.0,
        "min_s": 0.0,
        "max_s": 7.0,
        "n": 5,
@@ -1067,7 +1107,7 @@
        "source": "builtin",
        "median_s": 0.0,
        "min_s": 0.0,
-       "max_s": 1.0,
+       "max_s": 0.0,
        "n": 5,
        "of": 5
       }
@@ -1076,44 +1116,44 @@
       "the stages of the xMetrics calculation": [
        {
         "name": "Step 1: Load Trained Models",
-        "median_s": 3.745996,
-        "min_s": 3.507488,
-        "max_s": 9.206328,
+        "median_s": 23.161863,
+        "min_s": 3.801779,
+        "max_s": 24.522681,
         "n": 5
        },
        {
         "name": "Step 2: Discover Available Seasons",
-        "median_s": 0.410015,
-        "min_s": 0.346996,
-        "max_s": 1.501339,
+        "median_s": 0.542882,
+        "min_s": 0.410015,
+        "max_s": 0.772462,
         "n": 5
        },
        {
         "name": "Step 3: Process League-Seasons",
-        "median_s": 5359.954495,
-        "min_s": 4419.087894,
-        "max_s": 6376.969083,
+        "median_s": 7463.410266,
+        "min_s": 6329.032472,
+        "max_s": 7713.999126,
         "n": 5
        },
        {
         "name": "Step 4: Summary",
-        "median_s": 0.522623,
-        "min_s": 0.313163,
-        "max_s": 0.981787,
+        "median_s": 0.981787,
+        "min_s": 0.493157,
+        "max_s": 1.422915,
         "n": 5
        },
        {
         "name": "Export xMetrics to GitHub Releases",
-        "median_s": 8.21657,
-        "min_s": 6.34321,
-        "max_s": 8.740146,
+        "median_s": 8.618016,
+        "min_s": 7.705189,
+        "max_s": 8.813171,
         "n": 5
        },
        {
         "name": "Export per-match xMetrics to GitHub Releases",
-        "median_s": 33.107056,
-        "min_s": 26.228294,
-        "max_s": 35.479724,
+        "median_s": 33.343273,
+        "min_s": 29.541452,
+        "max_s": 34.475755,
         "n": 5
        }
       ]
@@ -1136,9 +1176,9 @@
      "jobs": [
       "epv-pipeline"
      ],
-     "median_s": 5971.0,
-     "min_s": 4702.0,
-     "max_s": 6673.0,
+     "median_s": 7744.0,
+     "min_s": 6673.0,
+     "max_s": 8164.0,
      "slowest": "epv-pipeline",
      "parallel": false
     }
@@ -1151,7 +1191,7 @@
      "job": "epv-pipeline",
      "step": "Calculate player xMetrics",
      "about": "Runs data-raw/epv/03_calculate_player_xmetrics.R with the published xG and xPass models over every league-season, then 04_export_xmetrics.R and 04b_export_xmetrics_bymatch.R, which combine the results and upload opta_xmetrics.parquet and opta_xmetrics_bymatch.parquet to opta-latest; fails if either file was not produced",
-     "median_s": 5416.0
+     "median_s": 7529.0
     },
     {
      "job": "epv-pipeline",
@@ -1163,19 +1203,19 @@
      "job": "epv-pipeline",
      "step": "Setup R dependencies",
      "about": "Installs the R packages the scripts need, from a cache when it can",
-     "median_s": 53.0
+     "median_s": 49.0
     },
     {
      "job": "epv-pipeline",
      "step": "Setup R",
      "about": "Installs R",
-     "median_s": 32.0
+     "median_s": 28.0
     },
     {
      "job": "epv-pipeline",
      "step": "Post Setup R dependencies",
      "about": "Clean-up for an earlier step (saves caches, removes credentials)",
-     "median_s": 4.0
+     "median_s": 6.0
     }
    ]
   },
@@ -2155,6 +2195,10 @@
   }
  ],
  "warnings": [
+  "[Predictions Pipeline] job 'predict': step 'Require WORKFLOW_PAT on main/dev' has no description",
+  "[Opta RAPM/SPM Pipeline] job 'opta-pipeline': step 'Require WORKFLOW_PAT on main/dev' has no description",
+  "[EPV/WPA Model Training] job 'epv-pipeline': step 'Require WORKFLOW_PAT on main/dev' has no description",
+  "[EPV/WPA Model Training] job 'epv-pipeline': step 'Publish scored-shots cache (predictions-cache)' has no description",
   "[Skills Seasonal Build] only 3 qualifying run(s), wanted 5"
  ]
 }

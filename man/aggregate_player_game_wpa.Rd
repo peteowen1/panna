@@ -8,7 +8,8 @@ aggregate_player_game_wpa(
   spadl_with_wpa,
   lineups = NULL,
   position_center = FALSE,
-  include_lineup_only = FALSE
+  include_lineup_only = FALSE,
+  event_players = NULL
 )
 }
 \arguments{
@@ -24,6 +25,10 @@ to produce \code{wpa_adj}. Default \code{FALSE}.}
 \item{include_lineup_only}{Logical; also return a row (WPA 0) for each player
 with lineup minutes in a covered match who has no WPA action (panna#540).
 Default \code{FALSE}; the game-logs export (10b) sets it.}
+
+\item{event_players}{Required with \code{include_lineup_only}: the
+(match_id, player_id) pairs in the raw event feed; see
+\code{\link{aggregate_player_game_epv}}.}
 }
 \value{
 A data.table with one row per player per match:
