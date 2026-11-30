@@ -313,7 +313,10 @@ if (skills_sidecar_on && "yellow_cards_p90" %in% skills_sidecar_stats) {
     stop("PSR_SKILLS_SIDECAR asks for yellow_cards_p90 but match_stats has no yellow_cards / total_minutes")
   .yc <- as.numeric(match_stats[["yellow_cards"]]); .yc[is.na(.yc)] <- 0   # Opta leaves a zero blank
   .sidecar_cards <- .yc / (as.numeric(match_stats[["total_minutes"]]) / 90)
-  rm(.yc)
+  .n_bad <- sum(!is.finite(.sidecar_cards))
+  if (.n_bad > 0) message(sprintf("  Sidecar: %d row(s) with no usable minutes get yellow_cards_p90 = NA (not Inf)", .n_bad))
+  .sidecar_cards[!is.finite(.sidecar_cards)] <- NA_real_
+  rm(.yc, .n_bad)
 }
 p90_cols   <- grep("_p90$|_per90$", names(match_stats), value = TRUE)
 eff_cols   <- intersect(names(.classify_skill_stats()), names(match_stats))
@@ -681,14 +684,21 @@ if (psr_apply_offsets) {
 }
 
 # Position multipliers from full dataset
-pos_mults_precomp <- compute_position_multipliers(match_stats, stat_cols_all)
+# Normal runs: exactly stat_cols_all. Sidecar: plus the card rate, so it gets the
+# same position multipliers and prior centre as every other skill.
+.est_stat_cols <- if (skills_sidecar_on) c(stat_cols_all, intersect("yellow_cards_p90", names(match_stats))) else stat_cols_all
+if (skills_sidecar_on) {
+  .unknown <- setdiff(skills_sidecar_stats, .est_stat_cols)
+  if (length(.unknown)) stop("PSR_SKILLS_SIDECAR_COLS names columns 08b does not estimate: ", paste(.unknown, collapse = ", "))
+}
+pos_mults_precomp <- compute_position_multipliers(match_stats, .est_stat_cols)
 cat(sprintf("  Position multipliers computed\n"))
 
 # Prior centers (minutes-weighted global mean per stat) from full dataset
 wts_all   <- as.numeric(match_stats$total_minutes)
 wts_all[is.na(wts_all)] <- 0
 total_wt  <- sum(wts_all)
-prior_centers_precomp <- vapply(stat_cols_all, function(sc) {
+prior_centers_precomp <- vapply(.est_stat_cols, function(sc) {
   v <- as.numeric(match_stats[[sc]])
   v[is.na(v)] <- 0
   if (total_wt > 0) sum(v * wts_all) / total_wt else 0
@@ -833,7 +843,7 @@ for (i in seq_along(snapshot_dates)) {
       target_date  = d,
       min_weighted_90s = 3,
       # NULL = auto-detect (normal runs). Sidecar: the same set plus the card rate.
-      stat_cols = if (skills_sidecar_on) c(stat_cols_all, intersect("yellow_cards_p90", names(match_stats))) else NULL
+      stat_cols = if (skills_sidecar_on) .est_stat_cols else NULL
     ),
     error = function(e) {
       cat(sprintf("  WARN: skills failed for %s: %s\n", d, e$message))
@@ -1076,7 +1086,8 @@ if (skills_sidecar_on) {
   if (length(miss)) stop("skills sidecar: requested skill column(s) never estimated: ", paste(miss, collapse = ", "))
   cov <- vapply(skills_sidecar_stats, function(cc) mean(!is.na(sc[[cc]])), numeric(1))
   if (any(cov == 0)) stop("skills sidecar: column(s) entirely NA: ", paste(names(cov)[cov == 0], collapse = ", "))
-  tbl <- arrow::arrow_table(as.data.frame(sc))
+  .log_rss("08b: sidecar rows bound")
+  tbl <- arrow::arrow_table(sc)
   f32 <- intersect(c(skills_sidecar_stats, "weighted_90s", "total_minutes"), names(sc))
   tbl <- tbl$cast(arrow::schema(lapply(names(sc), function(n)
     if (n %in% f32) arrow::field(n, arrow::float32()) else tbl$schema[[n]])))
@@ -1087,6 +1098,8 @@ if (skills_sidecar_on) {
               format(data.table::uniqueN(sc$player_id), big.mark = ","), length(skills_sidecar_stats),
               100 * min(cov), skills_sidecar_path, file.info(skills_sidecar_path)$size / 1024^2))
   rm(sc, tbl)
+  invisible(gc(verbose = FALSE))
+  .log_rss("08b: sidecar written")
 }
 
 if (exists("psr_smoke_n") && psr_smoke_n > 0) {
