@@ -1,3 +1,17 @@
+# panna 0.3.137
+
+- Game logs (10b): a player with lineup minutes in a covered match now always has a row (issue
+  #540). Since #532 a substitute whose only event was a missed tackle had no action left and
+  dropped out (73 player-matches in the 30 Nov rebuild), and one whose missed tackle drew blame
+  had WPA NA (130). `aggregate_player_game_epv()` and `aggregate_player_game_wpa()` gain
+  `include_lineup_only` (default `FALSE`, so other callers such as the EPR fit are unchanged);
+  10b sets it, and those rows carry EPV and WPA 0. Only lineup players who appear in the match's
+  raw event feed (`event_players`, required) get a row: a lineup id with minutes but no events is
+  an id mismatch (#541), and a zero there would be invented. 2020-21 test: 951 rows added, all
+  14 minutes or less.
+- `join_rebuild_parts.R` rebuilds player season totals from the joined breakdown;
+  `fetch_rebuild_parts.sh` can re-run into the same folder.
+
 # panna 0.3.136
 
 - Net goals breakdown: a "Share of unlisted team-mates" row now needs more than 1e-12 goals, not

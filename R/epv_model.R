@@ -1458,6 +1458,13 @@ calculate_action_type_epv <- function(spadl_with_epv) {
 #' @param position_center Logical; subtract position-group mean per season
 #'   to produce \code{epv_adj} columns. Requires lineups with \code{position}.
 #'   Default \code{FALSE}.
+#' @param include_lineup_only Logical; also return a row (EPV 0) for each player
+#'   with lineup minutes in a covered match who has no action, reception or duel
+#'   blame (panna#540). Default \code{FALSE}; the game-logs export (10b) sets it.
+#' @param event_players Required with \code{include_lineup_only}: the
+#'   (match_id, player_id) pairs that appear in the raw event feed. Only those
+#'   lineup players get a row; one with minutes but no event under that id is an
+#'   id mismatch, not a player who did nothing.
 #'
 #' @return A data.table with one row per player per match:
 #'   \describe{
@@ -1495,7 +1502,9 @@ calculate_action_type_epv <- function(spadl_with_epv) {
 #' @family epr
 #' @export
 aggregate_player_game_epv <- function(spadl_with_epv, lineups = NULL,
-                                       position_center = FALSE) {
+                                       position_center = FALSE,
+                                       include_lineup_only = FALSE,
+                                       event_players = NULL) {
   dt <- data.table::as.data.table(spadl_with_epv)
 
   # --- Actor credit per player per match ---
@@ -1658,6 +1667,11 @@ aggregate_player_game_epv <- function(spadl_with_epv, lineups = NULL,
   ## (panna#228) to be attributed to the wrong term -- the aerial total was
   ## calibrated when the defensive half was the quantity of interest.
 
+  # --- Players who were on the pitch but have no row (panna#540) ---
+  if (isTRUE(include_lineup_only)) {
+    player_epv <- .add_lineup_only_rows(player_epv, lineups, unique(dt$match_id), event_players)
+  }
+
   # --- Join lineups for minutes and per-90 ---
   if (!is.null(lineups) && "minutes_played" %in% names(lineups)) {
     dt_lineups <- data.table::as.data.table(lineups)
@@ -1719,6 +1733,52 @@ aggregate_player_game_epv <- function(spadl_with_epv, lineups = NULL,
 
   data.table::setorder(player_epv, match_id, -epv_total)
   player_epv[]
+}
+
+
+#' Add a zero row for each player who was on the pitch but has no aggregated row
+#'
+#' Since panna#532 a missed tackle (Opta type 83) is not an action, so a
+#' substitute whose only event was one has nothing to aggregate and dropped out
+#' of the game logs entirely (73 player-matches in the 30 Nov 2026 rebuild,
+#' panna#540). A player with lineup minutes in a match the actions cover really
+#' did add 0 from actions, so the row carries 0, not NA.
+#'
+#' @param agg Aggregated player-match table (player_id, match_id, ...).
+#' @param lineups Lineups with player_id, match_id, minutes_played and
+#'   optionally player_name and team_id.
+#' @param match_ids Matches the actions cover; lineups for other matches are
+#'   left alone (no events means unknown, not zero).
+#' @param event_players (match_id, player_id) pairs present in the raw event
+#'   feed. A lineup player with minutes but no event under his id is left out:
+#'   in 2020-21 that was 45+ full-match rows whose events sit under another
+#'   player id (Hamad Al Yami, SAU, 90 min, 46 events under a different id), and
+#'   a zero there would be invented.
+#' @return `agg` with the added rows, numeric columns 0.
+#' @keywords internal
+#' @noRd
+.add_lineup_only_rows <- function(agg, lineups, match_ids, event_players) {
+  if (is.null(lineups) || !all(c("player_id", "match_id", "minutes_played") %in% names(lineups))) {
+    return(agg)
+  }
+  if (is.null(event_players) || !all(c("match_id", "player_id") %in% names(event_players))) {
+    cli::cli_abort("include_lineup_only needs {.arg event_players} (match_id, player_id from the raw events), so a lineup id the events never use is not read as a player who did nothing.")
+  }
+  lu <- data.table::as.data.table(lineups)[match_id %in% match_ids &
+                                             !is.na(minutes_played) & minutes_played > 0]
+  ep <- unique(data.table::as.data.table(event_players)[!is.na(player_id), .(match_id, player_id)])
+  lu <- lu[ep, on = c("match_id", "player_id"), nomatch = NULL]
+  keep <- intersect(c("player_id", "match_id", "player_name", "team_id"), names(lu))
+  lu <- unique(lu[, ..keep], by = c("player_id", "match_id"))
+  add <- lu[!agg, on = c("player_id", "match_id")]
+  if (!nrow(add)) return(agg)
+  num_cols <- names(agg)[vapply(agg, is.numeric, logical(1))]
+  for (col in num_cols) {
+    data.table::set(add, j = col, value = if (is.integer(agg[[col]])) 0L else 0)
+  }
+  message(sprintf("  lineup-only rows: %d player-match(es) on the pitch with no action, added with 0 (panna#540)",
+                  nrow(add)))
+  data.table::rbindlist(list(agg, add), use.names = TRUE, fill = TRUE)
 }
 
 

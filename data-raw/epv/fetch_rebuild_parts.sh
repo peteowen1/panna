@@ -27,6 +27,8 @@ fi
 for s in $seasons; do [[ "$s" =~ ^[0-9]{4}-[0-9]{4}$ ]] || { echo "bad season label '$s': stop"; exit 1; }; done
 echo "seasons: $seasons"
 for s in $seasons; do
+  # gh refuses to overwrite, so a re-run into the same <dest> starts each season clean.
+  rm -rf "$dest/parts/$s"
   gh run download "$run_id" -R peteowen1/panna -p "game-logs-$s-*" -D "$dest/parts/$s"
   # Fail loudly here: a hidden 503 once read as "not published" (gh release download 2>/dev/null).
   gh release download blog-latest -R peteowen1/pannadata -p "game_logs_$s.parquet" -D "$dest/published" --clobber
