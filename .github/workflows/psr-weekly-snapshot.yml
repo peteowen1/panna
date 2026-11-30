@@ -18,6 +18,11 @@ on:
         description: 'Rebuild EVERY weekly snapshot, not just new weeks (needed once after a stale-input incident, e.g. review R001)'
         type: boolean
         default: false
+      skills_sidecar_from:
+        description: 'Player-stat model P1: a date (e.g. 2022-07-04) also writes weekly per-90 skills from it as a run artifact; PSR is then NOT uploaded. Blank = normal run'
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   # main/dev share panna-release-writer so release writes never overlap. Any other ref is a dry
@@ -234,6 +239,9 @@ jobs:
           XMETRICS_SOURCE: remote
           # One-off full rebuild (dispatch input); empty = incremental.
           PSR_FORCE_FULL_REBUILD: ${{ inputs.force_full_rebuild && '1' || '' }}
+          # Skills sidecar (player-stat model P1): blank input = off.
+          PSR_SKILLS_SIDECAR: ${{ inputs.skills_sidecar_from != '' && inputs.skills_sidecar_from && 'data-raw/cache-skills/skills_weekly_sidecar.parquet' || '' }}
+          PSR_SKILLS_SIDECAR_FROM: ${{ inputs.skills_sidecar_from || '' }}
         run: |
           cat > /tmp/run_psr_weekly.R << 'EOF'
           pannadata_path <- Sys.getenv("PANNADATA_DIR", "../pannadata/data")
@@ -265,6 +273,15 @@ jobs:
           source("data-raw/estimated-skills/run_skills_pipeline.R")
           EOF
           Rscript /tmp/run_psr_weekly.R
+
+      - name: Keep the skills sidecar (player-stat model P1)
+        if: ${{ always() && inputs.skills_sidecar_from != '' && inputs.skills_sidecar_from }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skills-weekly-sidecar
+          path: data-raw/cache-skills/skills_weekly_sidecar.parquet
+          if-no-files-found: error
+          retention-days: 30
 
       # panna#123: refresh the live-PSV centering constants weekly so C_pop
       # tracks the season as it accumulates (and tournament leagues like the WC
