@@ -1,3 +1,13 @@
+# panna 0.3.138
+
+- 08b (`psr-weekly-snapshot.yml`): opt-in skills sidecar for the player-stat model (P1). Dispatch with
+  `skills_sidecar_from=<date>` to also write 13 per-90 skill estimates (incl. a card rate estimated in
+  this mode only) for every weekly snapshot from that date, as run artifact `skills-weekly-sidecar`;
+  no PSR is uploaded in this mode. Rows are players with a 10+ minute match in the 8 weeks before or
+  the week of the snapshot; values are as of the snapshot. Weekly from 2022-07: 231 dates, 1.95M rows,
+  137 MB, EPL coverage 97.4-98.0% of player-matches. Normal weekly runs are unchanged.
+- `data-raw/player-stat-preds/check_skills_sidecar.py` checks such a file (grid, keys, coverage).
+
 # panna 0.3.137
 
 - Game logs (10b): a player with lineup minutes in a covered match now always has a row (issue
