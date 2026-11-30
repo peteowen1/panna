@@ -854,8 +854,21 @@ for (i in seq_along(snapshot_dates)) {
   if (skills_sidecar_on) {
     .scc <- intersect(c("player_id", "player_name", "primary_position", "weighted_90s",
                         "n_matches", "total_minutes", skills_sidecar_stats), names(skills))
-    sidecar_list[[length(sidecar_list) + 1L]] <- data.table::data.table(
-      snapshot_date = d, data.table::as.data.table(skills)[, .scc, with = FALSE])
+    .sk <- data.table::as.data.table(skills)[, .scc, with = FALSE]
+    # Rows = players with a match in the 7 days this snapshot serves [d, d+7):
+    # the only rows a pre-match feature ever joins. Every value is still as of
+    # d; the future only picks which rows exist (keeping all ~50k players, most
+    # long gone, made a 230-date file ~1.2 GB). The newest week, whose matches
+    # are not played yet, keeps everyone for live use.
+    .md <- as.numeric(match_date_vec)
+    if (as.numeric(d) + 7 <= max(.md, na.rm = TRUE)) {
+      .lo <- findInterval(as.numeric(d) - 1e-9, .md) + 1L
+      .hi <- findInterval(as.numeric(d) + 6, .md)
+      .pl <- if (.hi >= .lo) unique(match_stats$player_id[.lo:.hi]) else character(0)
+      .sk <- .sk[player_id %in% .pl]
+    }
+    sidecar_list[[length(sidecar_list) + 1L]] <- data.table::data.table(snapshot_date = d, .sk)
+    rm(.sk, .md)
   }
 
   # Join the stable, full-history GK classification computed once above --
