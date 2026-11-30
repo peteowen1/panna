@@ -112,6 +112,9 @@ assign_wpa_credit <- function(spadl_with_wpa, actor_share = WPA_ACTOR_SHARE) {
 #' @param include_lineup_only Logical; also return a row (WPA 0) for each player
 #'   with lineup minutes in a covered match who has no WPA action (panna#540).
 #'   Default \code{FALSE}; the game-logs export (10b) sets it.
+#' @param event_players Required with \code{include_lineup_only}: the
+#'   (match_id, player_id) pairs in the raw event feed; see
+#'   \code{\link{aggregate_player_game_epv}}.
 #'
 #' @return A data.table with one row per player per match:
 #'   \describe{
@@ -129,7 +132,8 @@ assign_wpa_credit <- function(spadl_with_wpa, actor_share = WPA_ACTOR_SHARE) {
 #' @export
 aggregate_player_game_wpa <- function(spadl_with_wpa, lineups = NULL,
                                        position_center = FALSE,
-                                       include_lineup_only = FALSE) {
+                                       include_lineup_only = FALSE,
+                                       event_players = NULL) {
   dt <- data.table::as.data.table(spadl_with_wpa)
 
   if (!"wpa_actor" %in% names(dt)) {
@@ -180,7 +184,7 @@ aggregate_player_game_wpa <- function(spadl_with_wpa, lineups = NULL,
 
   # --- Players who were on the pitch but have no row (panna#540) ---
   if (isTRUE(include_lineup_only)) {
-    result <- .add_lineup_only_rows(result, lineups, unique(dt$match_id))
+    result <- .add_lineup_only_rows(result, lineups, unique(dt$match_id), event_players)
   }
 
   # --- Join lineups for minutes and per-90 ---

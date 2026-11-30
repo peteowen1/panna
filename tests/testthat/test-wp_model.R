@@ -441,7 +441,8 @@ test_that("aggregate_player_game_wpa include_lineup_only gives WPA 0, not a miss
                         team_id = "t1", match_id = "m1", minutes_played = c(90, 3, 0),
                         stringsAsFactors = FALSE)
   expect_false("p2" %in% aggregate_player_game_wpa(spadl, lineups)$player_id)
-  on <- aggregate_player_game_wpa(spadl, lineups, include_lineup_only = TRUE)
+  ev <- data.frame(match_id = "m1", player_id = c("p1", "p2", "p3"))
+  on <- aggregate_player_game_wpa(spadl, lineups, include_lineup_only = TRUE, event_players = ev)
   bob <- on[on$player_id == "p2", ]
   expect_equal(nrow(bob), 1L)
   expect_equal(bob$wpa_total, 0)

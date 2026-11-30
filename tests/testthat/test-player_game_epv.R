@@ -210,7 +210,13 @@ test_that("include_lineup_only adds a zero row for a player on the pitch with no
   )
   off <- aggregate_player_game_epv(spadl, lineups)
   expect_false("p3" %in% off$player_id)                       # default unchanged
-  on <- aggregate_player_game_epv(spadl, lineups, include_lineup_only = TRUE)
+  # p6 has 90 lineup minutes but no event under that id (an id mismatch): no row
+  lineups <- rbind(lineups, data.frame(player_id = "p6", player_name = "Fay", team_id = "t1",
+                                       match_id = "m1", minutes_played = 90))
+  ev <- data.frame(match_id = c("m1", "m1", "m1", "m2"), player_id = c("p1", "p3", "p4", "p5"))
+  expect_error(aggregate_player_game_epv(spadl, lineups, include_lineup_only = TRUE), "event_players")
+  on <- aggregate_player_game_epv(spadl, lineups, include_lineup_only = TRUE, event_players = ev)
+  expect_false("p6" %in% on$player_id)                         # not in the event feed -> no row
   cara <- on[on$player_id == "p3", ]
   expect_equal(nrow(cara), 1L)                                 # on the pitch, no action -> a row
   expect_equal(cara$epv_total, 0)
