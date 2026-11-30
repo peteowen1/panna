@@ -26,6 +26,11 @@ folds <- c("2023-2024", "2024-2025", "2025-2026"); explore <- "2026-2027"
 all_seasons <- c("2022-2023", folds, explore)
 HOLDOUT <- as.Date("2026-11-23"); GRID_EPOCH <- as.Date("2000-01-03")
 TRAIN_LEAGUES <- c("EPL", "La_Liga", "Serie_A", "Bundesliga", "Ligue_1", "Championship", "Eredivisie", "Primeira_Liga")
+VARIANT <- Sys.getenv("STATGLM_VARIANT", "v1")   # v2: drop team_for, league level against current skills (section 9a)
+# v1b: v1 without team_for (the candidate, section 9b). v2 and v3 are the rejected fixes for the clearances overshoot.
+# v3: drop team_for and the intercept (v1 league level): the intercept learned the drift years and kept it (9b)
+INTERCEPT <- VARIANT != "v3"
+TERMS <- if (VARIANT %in% c("v1b", "v2", "v3")) c("league_level", "opp_allowed", "home") else c("league_level", "opp_allowed", "team_for", "home")
 HL_DAYS <- 60; HL_TEAM <- 10; PSEUDO_TEAM <- 3; PSEUDO_LVL <- 20
 K <- 0:15
 
@@ -103,7 +108,9 @@ for (s in st) {
 cat(sprintf("team-match rows %s; league norm missing %d\n", format(nrow(tt), big.mark = ","), sum(is.na(tt$norm_totalScoringAtt))))
 oa <- tt[, c("match_id", "team_id", paste0("allow_", unname(st))), with = FALSE]; setnames(oa, "team_id", "opp_id")
 tt <- merge(tt, oa, by = c("match_id", "opp_id"), suffixes = c("", "_opp"))
-feat <- tt[, c("match_id", "team_id", paste0("team_for_", unname(st)), paste0("allow_", unname(st), "_opp")), with = FALSE]
+# pre-match team strength for the calibration slices: decayed share of the shots in his team's matches
+tt[, shot_share := for_ew_totalScoringAtt / (for_ew_totalScoringAtt + ag_ew_totalScoringAtt)]
+feat <- tt[, c("match_id", "team_id", "shot_share", paste0("team_for_", unname(st)), paste0("allow_", unname(st), "_opp")), with = FALSE]
 d <- merge(d, feat, by = c("match_id", "team_id"), all.x = TRUE)
 cat(sprintf("player rows without team features: %d\n", sum(is.na(d$team_for_totalScoringAtt))))
 
@@ -115,6 +122,32 @@ for (nm in names(st)) {
   daily[, lvl := log((Ya + PSEUDO_LVL) / (Ea + PSEUDO_LVL))]
   d[daily, on = .(competition, md), paste0("lvl_", nm) := i.lvl]
 }
+# v2: measure the league's recent matches against the CURRENT skills (the snapshot of the match's week), not the
+# skills as they stood at each past match. v1's version keeps reporting a gap after the skills have caught up, so
+# it double-counts a drift (clearances over-forecast +0.18 a match in early 2026, section 9a).
+if (VARIANT == "v2") {
+  WINDOW <- 180
+  L <- d[!is.na(r2_shots) & md >= min(skw$snapshot_date) - WINDOW]
+  skl <- split(skw, by = "snapshot_date", keep.by = FALSE)
+  snaps <- unique(d[, .(competition, snapshot_date)])
+  lv <- rbindlist(lapply(seq_len(nrow(snaps)), function(i) {
+    cc <- snaps$competition[i]; S <- snaps$snapshot_date[i]; sS <- skl[[as.character(S)]]
+    x <- L[competition == cc & md < S & md >= S - WINDOW]
+    o <- list(competition = cc, snapshot_date = S, n_rows = nrow(x))
+    for (nm in names(st)) {
+      if (is.null(sS) || nrow(x) == 0L) { o[[paste0("lvl_", nm)]] <- NA_real_; next }
+      w <- 0.5^(as.numeric(S - x$md) / HL_DAYS)
+      cur <- sS[[sk[[nm]]]][match(x$player_id, sS$player_id)]
+      miss <- is.na(cur); cur[miss] <- x[[paste0("r2_", nm)]][miss]
+      o[[paste0("lvl_", nm)]] <- log((sum(w * x[[st[[nm]]]]) + PSEUDO_LVL) / (sum(w * cur * x$minsPlayed / 90) + PSEUDO_LVL))
+    }
+    o
+  }))
+  for (nm in names(st)) d[, paste0("lvl_", nm) := NULL]
+  d <- merge(d, lv[, !"n_rows"], by = c("competition", "snapshot_date"), all.x = TRUE)
+  n0 <- sum(is.na(d$lvl_shots)); for (nm in names(st)) set(d, which(is.na(d[[paste0("lvl_", nm)]])), paste0("lvl_", nm), 0)
+  cat(sprintf("v2 league level: %d league-weeks; %d player rows had no current-skill level and get 0 (no adjustment)\n", nrow(lv), n0))
+}
 
 # ---- fit and score ----
 cdf_nb <- function(mu, size) { M <- matrix(rep(K, each = length(mu)), ncol = length(K)); if (is.finite(size)) pnbinom(M, size = size, mu = mu) else ppois(M, mu) }
@@ -123,7 +156,7 @@ nb_size <- function(y, mu) { ex <- sum((y - mu)^2 - mu); if (ex <= 0) Inf else s
 base <- d[prior_apps_season >= 1 & !is.na(m5) & !is.na(n_pm) & !is.na(team_for_totalScoringAtt) & !is.na(lvl_shots)]
 cat(sprintf("EPL test rows by season (section 7 had 10,938 / 11,139 / 11,086):\n"))
 print(base[competition == "EPL" & season %in% c(folds, explore), .N, by = season])
-res <- list(); se_rows <- list(); coefs <- list()
+res <- list(); se_rows <- list(); coefs <- list(); abl <- list(); rows <- list()
 for (f in c(folds, explore)) {
   train_seasons <- all_seasons[seq_len(match(f, all_seasons) - 1L)]
   tr <- base[season %in% train_seasons]; ev <- base[competition == "EPL" & season == f]
@@ -134,7 +167,7 @@ for (f in c(folds, explore)) {
                                  league_level = x[[paste0("lvl_", nm)]], opp_allowed = x[[paste0("allow_", s, "_opp")]],
                                  team_for = x[[paste0("team_for_", s)]], home = x$home)
     X <- mk(tr); E <- mk(ev)
-    fit <- glm(y ~ league_level + opp_allowed + team_for + home + offset(off), family = poisson(), data = X)
+    fit <- glm(reformulate(c(TERMS, "offset(off)"), "y", intercept = INTERCEPT), family = poisson(), data = X)
     mu_tr <- fitted(fit); size_m <- nb_size(X$y, mu_tr)
     mu_m <- predict(fit, newdata = E, type = "response")
     P <- mk(prevE); size_b2 <- nb_size(P$y, exp(P$off))
@@ -146,6 +179,14 @@ for (f in c(folds, explore)) {
     coefs[[length(coefs) + 1L]] <- data.table(fold = f, stat = nm, term = names(coef(fit)), est = round(coef(fit), 3),
                                               se = round(sqrt(diag(vcov(fit))), 3))
     if (f %in% folds) se_rows[[length(se_rows) + 1L]] <- data.table(fold = f, stat = nm, match_id = names(mt), d = as.numeric(mt), n = length(dd))
+    # ablation: refit without each term; positive rps_cost = the term helps
+    for (term in TERMS) {
+      fa <- glm(reformulate(c(setdiff(TERMS, term), "offset(off)"), "y", intercept = INTERCEPT), family = poisson(), data = X)
+      ra <- rps_cdf(cdf_nb(pmax(predict(fa, newdata = E, type = "response"), 0.01), nb_size(X$y, fitted(fa))), E$y)
+      abl[[length(abl) + 1L]] <- data.table(fold = f, stat = nm, dropped = term, rps_cost = mean(ra) - mean(am), d_match = list(tapply(ra - am, ev$match_id, sum)))
+    }
+    rows[[length(rows) + 1L]] <- data.table(fold = f, stat = nm, match_id = ev$match_id, pos = ev$pos, m5 = ev$m5, shot_share = ev$shot_share,
+                                            y = E$y, mu_b2 = exp(E$off), size_b2 = size_b2, mu_m = mu_m, size_m = size_m)
   }
 }
 out <- rbindlist(res)
@@ -157,6 +198,40 @@ pool[, beats_bar := folds_better >= 2 & gain > 2 * se]
 cat("\nPooled over the 3 folds: model's gain over baseline 2 (RPS, positive = better); bar = 2 of 3 folds AND gain > 2 SE\n"); print(pool)
 cf <- rbindlist(coefs)
 cat("\nCoefficients (log scale; 1.0 on a log-ratio term = fully proportional)\n"); print(dcast(cf, stat + term ~ fold, value.var = "est"), nrows = 100)
+
+# ---- ablation: what each term is worth (charter folds pooled) ----
+ab <- rbindlist(abl)
+abp <- ab[fold %in% folds, .(rps_cost = round(mean(rps_cost), 4), folds_helps = sum(rps_cost > 0),
+                             se = round({ dm <- unlist(d_match); sd(dm) * sqrt(length(dm)) / sum(out[fold %in% folds & stat == .BY$stat, n]) }, 4)), by = .(stat, dropped)]
+cat("\nAblation: RPS lost when the term is dropped and the model refitted (positive = the term helps), pooled over 3 folds\n")
+print(dcast(abp, stat ~ dropped, value.var = "rps_cost")); print(abp[order(stat, dropped)], nrows = 30)
+
+# ---- calibration and the charter's secondary metrics, charter folds ----
+R <- rbindlist(rows)[fold %in% folds]
+R[, pos_group := fcase(pos == "Goalkeeper", "GK", pos %in% c("Defender", "Wing Back"), "DEF",
+                       pos %in% c("Defensive Midfielder", "Midfielder", "Attacking Midfielder"), "MID", pos == "Striker", "FWD", default = "other")]
+R[, m5_band := cut(m5, c(-Inf, 30, 60, 89, Inf), labels = c("1-30", "31-60", "61-89", "90"))]
+R[, strength := cut(shot_share, quantile(shot_share, c(0, 1/3, 2/3, 1), na.rm = TRUE), labels = c("weak third", "middle third", "strong third"), include.lowest = TRUE)]
+pge <- function(t, mu, size) 1 - ifelse(is.finite(size), pnbinom(t - 1, size = pmin(size, 1e8), mu = mu), ppois(t - 1, mu))
+ll <- function(p, o) { p <- pmin(pmax(p, 1e-6), 1 - 1e-6); -mean(o * log(p) + (1 - o) * log(1 - p)) }
+sec <- R[, {
+  o <- list()
+  for (t in 1:3) { o[[paste0("ll", t, "_b2")]] <- ll(pge(t, mu_b2, size_b2), y >= t); o[[paste0("ll", t, "_model")]] <- ll(pge(t, mu_m, size_m), y >= t) }
+  lapply(o, round, 4)
+}, by = stat]
+cat("\nLog loss of P(1+), P(2+), P(3+), lower is better, 3 folds pooled\n"); print(sec)
+slice_bias <- function(v) R[!is.na(get(v)), .(n = .N, actual = round(mean(y), 3), bias_b2 = round(mean(mu_b2 - y), 3), bias_model = round(mean(mu_m - y), 3)),
+                            by = c("stat", v)][order(stat, get(v))]
+cat("\nBias by slice (mean forecast - actual per player-match; closer to 0 is better)\n")
+for (v in c("pos_group", "m5_band", "strength")) { cat("--", v, "\n"); print(slice_bias(v), nrows = 100) }
+R[, p1_m := pge(1, mu_m, size_m)]
+cal <- R[, .(n = .N, pred = round(mean(p1_m), 3), actual = round(mean(y >= 1), 3)), by = .(stat, tenth = pmin(floor(p1_m * 10), 9))][order(stat, tenth)]
+cat("\nCalibration of the model's P(1+) in tenths (predicted vs actual share; closer is better)\n"); print(cal, nrows = 100)
+cm <- rbindlist(rows)[stat == "clearances" & fold %in% c("2024-2025", "2025-2026")]
+cm[, month := format(as.Date(base$md[match(match_id, base$match_id)]), "%Y-%m")]
+cat("\nClearances by month: actual, bias of baseline 2 and the model\n")
+print(cm[, .(n = .N, actual = round(mean(y), 3), bias_b2 = round(mean(mu_b2 - y), 3), bias_model = round(mean(mu_m - y), 3)), by = month][order(month)], nrows = 30)
+
 op_dir <- Sys.getenv("STATGLM_OUT", "")
 if (nzchar(op_dir)) { dir.create(op_dir, showWarnings = FALSE, recursive = TRUE)
   fwrite(out, file.path(op_dir, "folds.csv")); fwrite(pool, file.path(op_dir, "pooled.csv")); fwrite(cf, file.path(op_dir, "coefs.csv")); cat("wrote", op_dir, "\n") }
