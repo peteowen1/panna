@@ -241,6 +241,28 @@ if (psr_raw_mode) {
           "local file only (never uploaded)")
 }
 
+# SKILLS SIDECAR (player-stat model P1; pannaverse docs/plans/PLAYER-STAT-MODEL.md
+# section 6). PSR_SKILLS_SIDECAR=<path> also writes the chosen per-90 skill
+# estimates of every snapshot to <path>, on a WEEKLY grid from
+# PSR_SKILLS_SIDECAR_FROM (default 2022-07-04) -- the PSR grid is monthly before
+# its last 104 weeks, too stale for a "day before the match" input. Like raw
+# mode: a full rebuild (reused release rows carry no skills), the PSR file goes
+# to its own name, and nothing is uploaded -- forced again at the upload check.
+# yellow_cards_p90 is not a PSR skill; it is estimated in this mode only.
+skills_sidecar_path <- Sys.getenv("PSR_SKILLS_SIDECAR")
+skills_sidecar_on <- nzchar(skills_sidecar_path)
+if (skills_sidecar_on) {
+  force_full_rebuild <- TRUE
+  skills_sidecar_from <- as.Date(Sys.getenv("PSR_SKILLS_SIDECAR_FROM", "2022-07-04"))
+  if (is.na(skills_sidecar_from)) stop("PSR_SKILLS_SIDECAR_FROM is not a date")
+  skills_sidecar_stats <- trimws(strsplit(Sys.getenv("PSR_SKILLS_SIDECAR_COLS",
+    paste("goals_p90,shots_p90,shots_on_target_p90,assists_p90,key_passes_p90,tackles_p90",
+          "interceptions_p90,clearances_p90,fouls_p90,was_fouled_p90,saves_p90",
+          "goals_conceded_p90,yellow_cards_p90", sep = ",")), ",")[[1]])
+  message(sprintf("  PSR_SKILLS_SIDECAR set - full rebuild, weekly grid from %s, %d skill columns -> %s (PSR never uploaded)",
+                  skills_sidecar_from, length(skills_sidecar_stats), skills_sidecar_path))
+}
+
 # Model fingerprint (review R016): everything that turns skills into a PSR
 # value. Reused rows must have been scored by the SAME model, or the published
 # history is mixed-vintage (old weeks on old coefficients, new weeks on new).
@@ -282,6 +304,20 @@ message(sprintf("  PSR model fingerprint: %s", substr(psr_model_fingerprint, 1, 
 # grep silently dropped every `_per90` feature from the weekly PSR — they were in
 # the coefficient set but never estimated here. See psr.R
 # .estimate_prematch_skills_batch (same `_p90$|_per90$` + skill-col union).
+# Sidecar only: the card rate, from the raw count, before narrowing drops it.
+# Reattached after narrowing (that keeps every row, in order). Not in
+# stat_cols_all, so the PSR skill set is unchanged.
+.sidecar_cards <- NULL
+if (skills_sidecar_on && "yellow_cards_p90" %in% skills_sidecar_stats) {
+  if (!all(c("yellow_cards", "total_minutes") %in% names(match_stats)))
+    stop("PSR_SKILLS_SIDECAR asks for yellow_cards_p90 but match_stats has no yellow_cards / total_minutes")
+  .yc <- as.numeric(match_stats[["yellow_cards"]]); .yc[is.na(.yc)] <- 0   # Opta leaves a zero blank
+  .sidecar_cards <- .yc / (as.numeric(match_stats[["total_minutes"]]) / 90)
+  .n_bad <- sum(!is.finite(.sidecar_cards))
+  if (.n_bad > 0) message(sprintf("  Sidecar: %d row(s) with no usable minutes get yellow_cards_p90 = NA (not Inf)", .n_bad))
+  .sidecar_cards[!is.finite(.sidecar_cards)] <- NA_real_
+  rm(.yc, .n_bad)
+}
 p90_cols   <- grep("_p90$|_per90$", names(match_stats), value = TRUE)
 eff_cols   <- intersect(names(.classify_skill_stats()), names(match_stats))
 reg_cols   <- tryCatch(union(.get_psr_skill_cols(), .get_gk_skill_cols()),
@@ -316,6 +352,11 @@ match_stats <- data.table::setDT(stats::setNames(
   needed_cols_loop
 ))
 cat(sprintf("  Narrowed match_stats to %d columns for the snapshot loop\n", ncol(match_stats)))
+if (!is.null(.sidecar_cards)) {
+  stopifnot(length(.sidecar_cards) == nrow(match_stats))
+  match_stats[, yellow_cards_p90 := .sidecar_cards]
+  rm(.sidecar_cards)
+}
 # The full-width table (~420 cols) is unreferenced now but not yet collected;
 # free it before the next allocations. 2026-10-14 the runner died right here
 # twice once the table grew past ~2.1M rows (runs 38506136847, 38507208923).
@@ -500,6 +541,17 @@ if (exists("psr_smoke_n") && psr_smoke_n > 0) {
               length(snapshot_dates), paste(snapshot_dates, collapse = ", ")))
 }
 
+if (skills_sidecar_on) {
+  .sc_start <- GRID_EPOCH + ((as.integer(skills_sidecar_from - GRID_EPOCH) + 6L) %/% 7L) * 7L
+  snapshot_dates <- sort(unique(c(seq(.sc_start, grid_today, by = "7 days"), today)))
+  .sc_smoke <- suppressWarnings(as.integer(Sys.getenv("PSR_SKILLS_SIDECAR_SMOKE_N", "")))
+  if (!is.na(.sc_smoke) && .sc_smoke > 0) snapshot_dates <- utils::tail(snapshot_dates, .sc_smoke)
+  keep_existing <- NULL
+  message(sprintf("  Sidecar grid: %d weekly dates, %s to %s", length(snapshot_dates),
+                  min(snapshot_dates), max(snapshot_dates)))
+}
+sidecar_list <- list()
+
 # 4b. Stream existing rows to disk to free RAM before the snapshot loop ----
 #
 # keep_existing is a 7-8M row data.table (~500MB). It's only consumed at the
@@ -632,14 +684,21 @@ if (psr_apply_offsets) {
 }
 
 # Position multipliers from full dataset
-pos_mults_precomp <- compute_position_multipliers(match_stats, stat_cols_all)
+# Normal runs: exactly stat_cols_all. Sidecar: plus the card rate, so it gets the
+# same position multipliers and prior centre as every other skill.
+.est_stat_cols <- if (skills_sidecar_on) c(stat_cols_all, intersect("yellow_cards_p90", names(match_stats))) else stat_cols_all
+if (skills_sidecar_on) {
+  .unknown <- setdiff(skills_sidecar_stats, .est_stat_cols)
+  if (length(.unknown)) stop("PSR_SKILLS_SIDECAR_COLS names columns 08b does not estimate: ", paste(.unknown, collapse = ", "))
+}
+pos_mults_precomp <- compute_position_multipliers(match_stats, .est_stat_cols)
 cat(sprintf("  Position multipliers computed\n"))
 
 # Prior centers (minutes-weighted global mean per stat) from full dataset
 wts_all   <- as.numeric(match_stats$total_minutes)
 wts_all[is.na(wts_all)] <- 0
 total_wt  <- sum(wts_all)
-prior_centers_precomp <- vapply(stat_cols_all, function(sc) {
+prior_centers_precomp <- vapply(.est_stat_cols, function(sc) {
   v <- as.numeric(match_stats[[sc]])
   v[is.na(v)] <- 0
   if (total_wt > 0) sum(v * wts_all) / total_wt else 0
@@ -782,7 +841,9 @@ for (i in seq_along(snapshot_dates)) {
       match_stats  = match_stats,
       decay_params = decay_params_fast,
       target_date  = d,
-      min_weighted_90s = 3
+      min_weighted_90s = 3,
+      # NULL = auto-detect (normal runs). Sidecar: the same set plus the card rate.
+      stat_cols = if (skills_sidecar_on) .est_stat_cols else NULL
     ),
     error = function(e) {
       cat(sprintf("  WARN: skills failed for %s: %s\n", d, e$message))
@@ -790,6 +851,28 @@ for (i in seq_along(snapshot_dates)) {
     }
   )
   if (is.null(skills) || nrow(skills) == 0) { rm(skills); next }
+  if (skills_sidecar_on) {
+    .scc <- intersect(c("player_id", "player_name", "primary_position", "weighted_90s",
+                        "n_matches", "total_minutes", skills_sidecar_stats), names(skills))
+    .sk <- data.table::as.data.table(skills)[, .scc, with = FALSE]
+    # Rows = players with a 10+ minute match in the 8 weeks before this snapshot
+    # or in the 7 days it serves, [d-56, d+7). Every value is still as of d; the
+    # dates only pick which rows exist (keeping all ~50k players, most long gone,
+    # made a 230-date file ~1.2 GB). The 8 weeks back matter: match_stats has
+    # only 10+ minute rows, so a next-week-only filter dropped regular subs who
+    # came on late that week (2,501 of 2,577 missing EPL rows 2023-26, run
+    # 46338503526). The newest week, whose matches are not played yet, keeps
+    # everyone for live use.
+    .md <- as.numeric(match_date_vec)
+    if (as.numeric(d) + 7 <= max(.md, na.rm = TRUE)) {
+      .lo <- findInterval(as.numeric(d) - 56 - 1e-9, .md) + 1L
+      .hi <- findInterval(as.numeric(d) + 6, .md)
+      .pl <- if (.hi >= .lo) unique(match_stats$player_id[.lo:.hi]) else character(0)
+      .sk <- .sk[player_id %in% .pl]
+    }
+    sidecar_list[[length(sidecar_list) + 1L]] <- data.table::data.table(snapshot_date = d, .sk)
+    rm(.sk, .md)
+  }
 
   # Join the stable, full-history GK classification computed once above --
   # NOT .detect_gk_rows(skills), which would recompute the majority vote on
@@ -1005,10 +1088,35 @@ cat(sprintf("  Unique dates:   %d\n", data.table::uniqueN(weekly_psr$snapshot_da
 .psr_smoke <- exists("psr_smoke_n") && psr_smoke_n > 0
 out_path <- file.path(opta_dir, if (.psr_smoke) "opta_psr_weekly_SMOKE.parquet"
                                 else if (psr_raw_mode) "opta_psr_weekly_RAW_uncalibrated.parquet"
+                                else if (skills_sidecar_on) "opta_psr_weekly_SIDECAR_RUN.parquet"
                                 else "opta_psr_weekly.parquet")
 arrow::write_parquet(as.data.frame(weekly_psr), out_path)
 mb <- round(file.info(out_path)$size / 1024^2, 1)
 cat(sprintf("  Written: %s (%s MB)\n", out_path, mb))
+
+if (skills_sidecar_on) {
+  sc <- data.table::rbindlist(sidecar_list, use.names = TRUE, fill = TRUE)
+  rm(sidecar_list)
+  if (!nrow(sc)) stop("skills sidecar: no rows (every snapshot failed?)")
+  miss <- setdiff(skills_sidecar_stats, names(sc))
+  if (length(miss)) stop("skills sidecar: requested skill column(s) never estimated: ", paste(miss, collapse = ", "))
+  cov <- vapply(skills_sidecar_stats, function(cc) mean(!is.na(sc[[cc]])), numeric(1))
+  if (any(cov == 0)) stop("skills sidecar: column(s) entirely NA: ", paste(names(cov)[cov == 0], collapse = ", "))
+  .log_rss("08b: sidecar rows bound")
+  tbl <- arrow::arrow_table(sc)
+  f32 <- intersect(c(skills_sidecar_stats, "weighted_90s", "total_minutes"), names(sc))
+  tbl <- tbl$cast(arrow::schema(lapply(names(sc), function(n)
+    if (n %in% f32) arrow::field(n, arrow::float32()) else tbl$schema[[n]])))
+  dir.create(dirname(skills_sidecar_path), recursive = TRUE, showWarnings = FALSE)
+  arrow::write_parquet(tbl, skills_sidecar_path)
+  cat(sprintf("  Skills sidecar: %s rows, %d dates, %s players, %d skill columns (lowest non-NA share %.1f%%) -> %s (%.1f MB)\n",
+              format(nrow(sc), big.mark = ","), data.table::uniqueN(sc$snapshot_date),
+              format(data.table::uniqueN(sc$player_id), big.mark = ","), length(skills_sidecar_stats),
+              100 * min(cov), skills_sidecar_path, file.info(skills_sidecar_path)$size / 1024^2))
+  rm(sc, tbl)
+  invisible(gc(verbose = FALSE))
+  .log_rss("08b: sidecar written")
+}
 
 if (exists("psr_smoke_n") && psr_smoke_n > 0) {
   wp <- data.table::as.data.table(weekly_psr)
@@ -1040,6 +1148,7 @@ if (tolower(Sys.getenv("PANNA_PUBLISH_DISABLED", "")) %in% c("true", "1")) {
 }
 
 if (psr_raw_mode) upload_psr <- FALSE   # never publish an uncalibrated file
+if (skills_sidecar_on) upload_psr <- FALSE   # its PSR grid is not the published grid
 if (!isTRUE(upload_psr)) {
   cat(sprintf("\n  upload_psr = FALSE — wrote %s locally, NOT publishing.\n", out_path))
 } else {
