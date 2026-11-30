@@ -855,14 +855,17 @@ for (i in seq_along(snapshot_dates)) {
     .scc <- intersect(c("player_id", "player_name", "primary_position", "weighted_90s",
                         "n_matches", "total_minutes", skills_sidecar_stats), names(skills))
     .sk <- data.table::as.data.table(skills)[, .scc, with = FALSE]
-    # Rows = players with a match in the 7 days this snapshot serves [d, d+7):
-    # the only rows a pre-match feature ever joins. Every value is still as of
-    # d; the future only picks which rows exist (keeping all ~50k players, most
-    # long gone, made a 230-date file ~1.2 GB). The newest week, whose matches
-    # are not played yet, keeps everyone for live use.
+    # Rows = players with a 10+ minute match in the 8 weeks before this snapshot
+    # or in the 7 days it serves, [d-56, d+7). Every value is still as of d; the
+    # dates only pick which rows exist (keeping all ~50k players, most long gone,
+    # made a 230-date file ~1.2 GB). The 8 weeks back matter: match_stats has
+    # only 10+ minute rows, so a next-week-only filter dropped regular subs who
+    # came on late that week (2,501 of 2,577 missing EPL rows 2023-26, run
+    # 46338503526). The newest week, whose matches are not played yet, keeps
+    # everyone for live use.
     .md <- as.numeric(match_date_vec)
     if (as.numeric(d) + 7 <= max(.md, na.rm = TRUE)) {
-      .lo <- findInterval(as.numeric(d) - 1e-9, .md) + 1L
+      .lo <- findInterval(as.numeric(d) - 56 - 1e-9, .md) + 1L
       .hi <- findInterval(as.numeric(d) + 6, .md)
       .pl <- if (.hi >= .lo) unique(match_stats$player_id[.lo:.hi]) else character(0)
       .sk <- .sk[player_id %in% .pl]

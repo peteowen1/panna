@@ -365,7 +365,9 @@ jobs:
           fi
 
       - name: Snapshot summary
-        if: always()
+        # A skills-sidecar run writes its PSR under another name and publishes
+        # nothing, so there is no snapshot to summarise.
+        if: ${{ always() && !inputs.skills_sidecar_from }}
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT || github.token }}
         run: |
