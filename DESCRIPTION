@@ -49,6 +49,7 @@ Suggests:
     pROC,
     rmarkdown,
     rvest (>= 1.0.0),
+    sportweather,
     testthat (>= 3.0.0),
     xgboost,
     yaml
