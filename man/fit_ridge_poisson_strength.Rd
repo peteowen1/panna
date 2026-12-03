@@ -13,7 +13,8 @@ fit_ridge_poisson_strength(
   xg_weight = 0.65,
   lambda_team = 6,
   lambda_league = 1,
-  window_days = 1460
+  window_days = 1460,
+  prev_fit = NULL
 )
 }
 \arguments{
@@ -35,6 +36,9 @@ fit_ridge_poisson_strength(
 \item{lambda_league}{L2 penalty on league intercepts (default \code{1.0}).}
 
 \item{window_days}{Maximum lookback window in days (default \code{1460}, 4 years).}
+
+\item{prev_fit}{Optional previous \code{fit_ridge_poisson_strength()} result used
+to warm-start IRLS-PCG (~3-4x faster for sequential expanding snapshots).}
 }
 \value{
 A list with \code{teams} (data.frame of ratings + variances), \code{leagues}

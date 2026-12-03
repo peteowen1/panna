@@ -12,7 +12,8 @@
   mu0,
   max_iter = 7L,
   cg_max = 60L,
-  tol = 1e-06
+  tol = 1e-06,
+  theta_init = NULL
 )
 }
 \description{

@@ -398,6 +398,12 @@ message(sprintf("  WC2026 host advantage flagged: %d games (%d host-home, %d hos
                 sum(host_is_home | host_is_away),
                 sum(host_is_home), sum(host_is_away)))
 
+# 9b. Strictly-Causal Creative Features (Model v7) ----
+# Adds lagged EWMA finishing luck, GK luck, cross-competition rest/short-rest/m14,
+# and newly-promoted shock (all mirror_match_rows()-compatible, zero leakage).
+message("\nAdding strictly-causal v7 creative features (finishing luck, congestion, promotion)...")
+match_dataset <- add_match_creative_features(match_dataset)
+
 # 10. Save ----
 
 saveRDS(match_dataset, output_path)
