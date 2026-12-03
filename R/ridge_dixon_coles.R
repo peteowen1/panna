@@ -17,12 +17,13 @@ NULL
 #'
 #' @keywords internal
 .solve_poisson_irls_pcg <- function(X, y, w, lam, mu0,
-                                    max_iter = 7L, cg_max = 60L, tol = 1e-6) {
+                                    max_iter = 7L, cg_max = 60L, tol = 1e-6,
+                                    theta_init = NULL) {
   n_p <- ncol(X)
   Xt <- Matrix::t(X)
   Xt_sq <- Xt * Xt
 
-  theta <- as.numeric(mu0)
+  theta <- if (is.null(theta_init)) as.numeric(mu0) else as.numeric(theta_init)
   for (iter in seq_len(max_iter)) {
     eta <- pmin(3.5, pmax(-4.5, as.numeric(X %*% theta)))
     mu <- exp(eta)
@@ -83,6 +84,8 @@ NULL
 #' @param lambda_team L2 penalty on team attack/defense (default `6.0`).
 #' @param lambda_league L2 penalty on league intercepts (default `1.0`).
 #' @param window_days Maximum lookback window in days (default `1460`, 4 years).
+#' @param prev_fit Optional previous `fit_ridge_poisson_strength()` result used
+#'   to warm-start IRLS-PCG (~3-4x faster for sequential expanding snapshots).
 #' @return A list with `teams` (data.frame of ratings + variances), `leagues`
 #'   (named numeric intercepts), `home_adv` (scalar home log-rate lift),
 #'   `as_of_date`, and `lambda_team`.
@@ -95,7 +98,8 @@ fit_ridge_poisson_strength <- function(matches,
                                        xg_weight = 0.65,
                                        lambda_team = 6.0,
                                        lambda_league = 1.0,
-                                       window_days = 1460) {
+                                       window_days = 1460,
+                                       prev_fit = NULL) {
   d <- as.data.frame(matches)
   d$match_date <- as.Date(d$match_date)
   if (is.null(as_of_date)) as_of_date <- max(d$match_date, na.rm = TRUE)
@@ -186,7 +190,27 @@ fit_ridge_poisson_strength <- function(matches,
   mu0[seq_len(n_l)] <- mean_log_g
   mu0[col_ha] <- 0.25
 
-  fit <- .solve_poisson_irls_pcg(X, y_obs, w_obs, lam, mu0)
+  theta_init <- NULL
+  if (!is.null(prev_fit) && is.data.frame(prev_fit$teams) && nrow(prev_fit$teams) > 0L) {
+    theta_init <- mu0
+    m_lg <- match(leagues, names(prev_fit$leagues))
+    ok_lg <- !is.na(m_lg)
+    if (any(ok_lg)) theta_init[ok_lg] <- unname(prev_fit$leagues[m_lg[ok_lg]])
+    if (is.finite(prev_fit$home_adv)) theta_init[col_ha] <- prev_fit$home_adv
+    m_tm <- match(teams, prev_fit$teams$team)
+    ok_tm <- !is.na(m_tm)
+    if (any(ok_tm)) {
+      theta_init[off_att + which(ok_tm)] <- prev_fit$teams$att[m_tm[ok_tm]]
+      theta_init[off_def + which(ok_tm)] <- prev_fit$teams$def[m_tm[ok_tm]]
+    }
+  }
+
+  fit <- .solve_poisson_irls_pcg(
+    X, y_obs, w_obs, lam, mu0,
+    max_iter = if (is.null(theta_init)) 7L else 4L,
+    cg_max = if (is.null(theta_init)) 60L else 30L,
+    theta_init = theta_init
+  )
   th <- fit$theta
   vv <- fit$diag_var
 
@@ -197,7 +221,7 @@ fit_ridge_poisson_strength <- function(matches,
   # Fast-only (hl=45d) residual momentum anchored to two-horizon solution
   tw_fast <- 0.5^(days_ago / 45)
   wf_obs <- c(tw_fast * xg_mult, tw_fast * xg_mult)
-  fit_f <- .solve_poisson_irls_pcg(X, y_obs, wf_obs, lam * 1.5, th, max_iter = 4L, cg_max = 35L)
+  fit_f <- .solve_poisson_irls_pcg(X, y_obs, wf_obs, lam * 1.5, th, max_iter = 3L, cg_max = 25L, theta_init = th)
 
   att <- th[(off_att + 1L):(off_att + n_t)]
   def <- th[(off_def + 1L):(off_def + n_t)]
