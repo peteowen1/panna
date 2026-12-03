@@ -5,11 +5,14 @@ was 28 days old, the newest EPR snapshot 9 days old and MLS/ARG/BRA game logs 46
 This reads each file's own date column where it has one (DuckDB over HTTP range requests, so
 the 900 MB weekly files are not downloaded), or the release asset's upload time where it has
 none, and compares it with an allowed lag. Game logs are checked per league against the newest
-Played fixture of the same competition in opta_fixtures.parquet.
+Played fixture of the same competition in opta_fixtures.parquet. A league with a Played fixture
+on/after GAME_LOG_SINCE must have rows in some season file and keep up with its fixtures; a league
+played at any time with no rows in any season file is missing.
 
 Usage (from panna/):  python data-raw/check_published_freshness.py [--today YYYY-MM-DD]
   --today  pretend today is this date (to test the failure path)
-Exit 1 when any file is past its allowed lag, or a game-log league trails its fixtures.
+Exit 1 when any file is past its allowed lag, a game-log league trails its fixtures, or a league
+that has played has no game-log rows in any season file.
 Allowed lags follow each file's schedule (daily nightly, weekly Wed/Mon jobs, monthly as-of);
 change them in CHECKS / GAME_LOG_LAG_DAYS.
 """
@@ -25,8 +28,8 @@ import duckdb
 
 BASE = "https://github.com/peteowen1/pannadata/releases/download"
 GAME_LOG_LAG_DAYS = 3        # a league's newest game-log match vs its newest Played fixture
-GAME_LOG_FILES = ["game_logs_2025-2026.parquet", "game_logs_2026-2027.parquet"]  # calendar leagues sit in 2025-26
-RECENT_DAYS = 30             # only leagues with a Played fixture this recent must keep up
+GAME_LOG_SINCE = dt.date(2025, 7, 1)  # a league with a Played fixture on/after this must keep up
+GAME_LOG_FILE = re.compile(r"game_logs_\d{4}-\d{4}\.parquet")  # every season file in blog-latest
 
 # (release, file, date column or None for the asset upload time, allowed lag in days, why)
 CHECKS = [
@@ -83,11 +86,15 @@ def main():
     today = dt.date.fromisoformat(a.today) if a.today else dt.datetime.now(dt.timezone.utc).date()
     con = duckdb.connect()
     con.execute("INSTALL httpfs; LOAD httpfs;")
+    fx = {comp: as_date(d) for comp, d in con.execute(
+        f"SELECT competition, max(match_date) FROM read_parquet('{BASE}/opta-latest/opta_fixtures.parquet') "
+        "WHERE match_status = 'Played' GROUP BY 1").fetchall()}
+    fx_all = max(fx.values(), default=None)  # newest Played fixture in any league
     times = {}
     fails = []
 
-    print(f"freshness check, today {today} (UTC)\n")
-    print(f"{'file':34} {'newest':>10} {'days':>5} {'allowed':>7}  source")
+    print(f"freshness check, today {today} (UTC); newest Played fixture in any league {fx_all}\n")
+    print(f"{'file':34} {'newest':>10} {'days':>5} {'behind':>6} {'allowed':>7}  source")
     for rel, f, col, lag, why in CHECKS:
         if col:
             v = con.execute(f"SELECT max({col}) FROM read_parquet('{BASE}/{rel}/{f}')"
@@ -98,28 +105,38 @@ def main():
                 times[rel] = asset_times(rel)
             newest, src = times[rel].get(f), "upload time"
         if newest is None:
-            print(f"{f:34} {'MISSING':>10} {'':>5} {lag:>7}  {why}")
+            print(f"{f:34} {'MISSING':>10} {'':>5} {'':>6} {lag:>7}  {why}")
             fails.append(f"{f}: missing or empty")
             continue
-        age = (today - newest).days
+        age = (today - newest).days  # what the allowed lag is checked against
+        behind = (fx_all - newest).days if fx_all else ""  # info: file date vs newest Played fixture
         flag = "  <-- STALE" if age > lag else ""
-        print(f"{f:34} {newest.isoformat():>10} {age:>5} {lag:>7}  {src}; {why}{flag}")
+        print(f"{f:34} {newest.isoformat():>10} {age:>5} {behind!s:>6} {lag:>7}  {src}; {why}{flag}")
         if age > lag:
             fails.append(f"{f}: {age} days old, allowed {lag}")
 
     # Game logs per league vs the newest Played fixture of the same competition.
     lm = league_map()
-    union = " UNION ALL ".join(f"SELECT league, match_date FROM read_parquet('{BASE}/blog-latest/{g}')"
-                               for g in GAME_LOG_FILES)
-    gl = dict(con.execute(f"SELECT league, max(match_date) FROM ({union}) GROUP BY 1").fetchall())
-    fx = dict(con.execute(f"SELECT competition, max(match_date) FROM read_parquet('{BASE}/opta-latest/opta_fixtures.parquet') "
-                          f"WHERE match_status = 'Played' GROUP BY 1").fetchall())
-    print(f"\ngame logs per league (newest match in {' + '.join(GAME_LOG_FILES)} vs newest Played fixture; "
-          f"allowed lag {GAME_LOG_LAG_DAYS} days; leagues with no fixture in {RECENT_DAYS} days are skipped)")
-    print(f"{'league':7} {'competition':28} {'game logs':>10} {'fixtures':>10} {'behind':>6}")
+    blog = times.get("blog-latest") or asset_times("blog-latest")
+    # Every season file, not a fixed list: a league's rows can sit in any of them (AFCON 2025
+    # is in game_logs_2024-2025, not in the 2025-26 file).
+    files = sorted(n for n in blog if GAME_LOG_FILE.fullmatch(n))
+    if files:
+        union = " UNION ALL ".join(f"SELECT league, match_date FROM read_parquet('{BASE}/blog-latest/{g}')"
+                                   for g in files)
+        gl = {lg: (n, as_date(newest)) for lg, n, newest in
+              con.execute(f"SELECT league, count(*), max(match_date) FROM ({union}) GROUP BY 1").fetchall()}
+    else:
+        fails.append("game logs: no game_logs_<season>.parquet in blog-latest")
+        gl = {}
+    print(f"\ngame logs per league (rows and newest match across {len(files)} season files vs newest Played "
+          f"fixture; allowed lag {GAME_LOG_LAG_DAYS} days; a league with a Played fixture on/after {GAME_LOG_SINCE} "
+          f"is checked)")
+    print(f"{'league':7} {'competition':28} {'rows':>7} {'game logs':>10} {'fixtures':>10} {'behind':>6}")
     n_checked = 0
+    n_dormant = 0
     # Every league 10b should build, not only those already in the files: a league
-    # with recent fixtures and NO game-log rows is the worst kind of stale.
+    # that has played and has NO game-log rows is the worst kind of stale.
     expected = game_log_leagues()
     comps = set(lm.values())
     for lg in sorted(set(expected) | set(gl)):
@@ -130,22 +147,27 @@ def main():
             print(f"{lg:7} {'(no Opta mapping)':28}")
             fails.append(f"game logs league {lg}: not in OPTA_LEAGUES")
             continue
-        f = as_date(fx[comp]) if comp in fx else None
-        if f is None or (today - f).days > RECENT_DAYS:
+        f = fx.get(comp)
+        if f is None:
+            n_dormant += 1  # never played in Opta: nothing to hold it to
+            continue
+        if lg not in gl:
+            print(f"{lg:7} {comp:28} {0:>7} {'NONE':>10} {f.isoformat():>10} {'':>6}  <-- NO GAME LOGS")
+            fails.append(f"game logs {lg}: no rows in any season file, but {comp} played until {f}")
+            continue
+        if f < GAME_LOG_SINCE:
+            n_dormant += 1  # played only before the window: having rows is enough, no lag check
             continue
         n_checked += 1
-        if lg not in gl:
-            print(f"{lg:7} {comp:28} {'NONE':>10} {f.isoformat():>10} {'':>6}  <-- NO GAME LOGS")
-            fails.append(f"game logs {lg}: no rows at all, but {comp} played on {f}")
-            continue
-        g = as_date(gl[lg])
+        n, g = gl[lg]
         behind = (f - g).days
         flag = "  <-- BEHIND" if behind > GAME_LOG_LAG_DAYS else ""
-        print(f"{lg:7} {comp:28} {g.isoformat():>10} {f.isoformat():>10} {behind:>6}{flag}")
+        print(f"{lg:7} {comp:28} {n:>7} {g.isoformat():>10} {f.isoformat():>10} {behind:>6}{flag}")
         if behind > GAME_LOG_LAG_DAYS:
             fails.append(f"game logs {lg}: {behind} days behind its fixtures")
+    print(f"{n_dormant} leagues not checked for lag (no Played fixture on or after {GAME_LOG_SINCE})")
     if n_checked == 0:
-        fails.append("game logs: no league was checked (empty files or no recent fixtures)")
+        fails.append(f"game logs: no league was checked (no Played fixture on or after {GAME_LOG_SINCE})")
 
     if fails:
         print(f"\nFAIL ({len(fails)}):")
