@@ -13,7 +13,8 @@
   early_stopping = 30L,
   verbose = 1L,
   group_ids = NULL,
-  seed = 20261019L
+  seed = 20261019L,
+  weight = NULL
 )
 }
 \arguments{

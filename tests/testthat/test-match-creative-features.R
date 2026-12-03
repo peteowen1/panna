@@ -42,3 +42,43 @@ test_that("add_match_creative_features is strictly causal, handles unplayed fixt
   expect_equal(mir$rest_days_diff, -res$rest_days_diff)
   expect_equal(mir$promoted_diff, -res$promoted_diff)
 })
+
+test_that("add_match_motivation_features is strictly causal and calibrator preserves symmetry", {
+  # Build a mini 10-team league across 18 rounds
+  teams <- paste0("T", 1:10)
+  rows <- list(); k <- 1L
+  for (rd in 1:18) {
+    d <- as.Date("2025-08-01") + (rd - 1L) * 7L
+    for (p in 1:5) {
+      h <- teams[p]; a <- teams[11L - p]
+      # Top teams win every game, bottom teams lose every game
+      rows[[k]] <- data.frame(
+        match_id = sprintf("m%03d", k), match_date = d, league = "ENG", season = "2025-26",
+        home_team = h, away_team = a, home_goals = 2L, away_goals = 0L,
+        home_field = 1, outcome_label = 0L, stringsAsFactors = FALSE
+      )
+      k <- k + 1L
+    }
+  }
+  df <- do.call(rbind, rows)
+  out <- add_match_motivation_features(df)
+
+  # Early season (rd=1) has zero stakes/dead/rel_fight
+  expect_equal(out$home_stakes[1], 0.0)
+  expect_equal(out$home_dead[1], 0.0)
+  # Mirror symmetry holds exactly
+  mir <- mirror_match_rows(out)
+  expect_equal(mir$stakes_diff, -out$stakes_diff)
+  expect_equal(mir$dead_diff, -out$dead_diff)
+  expect_equal(mir$rel_fight_diff, -out$rel_fight_diff)
+
+  # Motivation calibrator is strictly antisymmetric
+  cal <- structure(list(beta = c(stakes_diff = 0.05, dead_diff = -0.15, rel_fight_diff = 0.10)),
+                   class = "panna_motivation_calibrator")
+  p1 <- apply_motivation_calibrator(cal, 0.45, 0.25, 0.30, 0.5, -1.0, 1.0)
+  p2 <- apply_motivation_calibrator(cal, 0.30, 0.25, 0.45, -0.5, 1.0, -1.0)
+  expect_equal(p1$prob_H, p2$prob_A, tolerance = 1e-12)
+  expect_equal(p1$prob_D, p2$prob_D, tolerance = 1e-12)
+  expect_equal(p1$prob_H + p1$prob_D + p1$prob_A, 1.0, tolerance = 1e-12)
+  expect_gt(p1$prob_H, 0.45)
+})
