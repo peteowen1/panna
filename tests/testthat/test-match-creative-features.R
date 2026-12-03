@@ -82,3 +82,21 @@ test_that("add_match_motivation_features is strictly causal and calibrator prese
   expect_equal(p1$prob_H + p1$prob_D + p1$prob_A, 1.0, tolerance = 1e-12)
   expect_gt(p1$prob_H, 0.45)
 })
+
+test_that("add_match_lookahead_features flags upcoming European cup sandwiches symmetrically", {
+  df <- data.frame(
+    match_id = c("m1", "m2", "m3"),
+    match_date = as.Date(c("2026-04-11", "2026-04-14", "2026-04-18")),
+    league = c("ENG", "UCL", "ENG"),
+    home_team = c("Arsenal", "Arsenal", "Chelsea"),
+    away_team = c("Everton", "Bayern", "Arsenal"),
+    home_field = c(1, 1, 1),
+    stringsAsFactors = FALSE
+  )
+  out <- add_match_lookahead_features(df, window_days = 4L)
+  expect_equal(out$home_next_cup4, c(1, 0, 0))
+  expect_equal(out$away_next_cup4, c(0, 0, 0))
+  expect_equal(out$next_cup4_diff, c(1, 0, 0))
+  mir <- mirror_match_rows(out)
+  expect_equal(mir$next_cup4_diff, -out$next_cup4_diff)
+})
