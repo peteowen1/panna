@@ -1,0 +1,374 @@
+#' Two-Horizon Matrix-Free Ridge Poisson/xG Attack-Defense & Dixon-Coles Engine
+#'
+#' Ports the cross-verse Model v6 methodology (`C:/dev/MODELING-PLAYBOOK.md`) to
+#' football: solves global time-decayed L2-penalized Poisson IRLS via matrix-free
+#' Jacobi-preconditioned Conjugate Gradient (sub-second per expanding cutoff),
+#' extracts diagonal-Hessian epistemic variances, and maps expected goals to
+#' mutually coherent 3-way `(H, D, A)` probabilities, totals, and scorelines via
+#' 2D Gauss-Hermite integrated Dixon-Coles physics.
+#'
+#' @name ridge-dixon-coles
+NULL
+
+#' Solve weighted Ridge Poisson IRLS via matrix-free Jacobi-PCG
+#'
+#' Minimizes `sum(w * (exp(eta) - y * eta)) + 0.5 * sum(lam * (theta - mu0)^2)`.
+#' Returns `list(theta, diag_var)` where `diag_var = 1 / diag(X^T W X + diag(lam))`.
+#'
+#' @keywords internal
+.solve_poisson_irls_pcg <- function(X, y, w, lam, mu0,
+                                    max_iter = 7L, cg_max = 60L, tol = 1e-6) {
+  n_p <- ncol(X)
+  Xt <- Matrix::t(X)
+  Xt_sq <- Xt * Xt
+
+  theta <- as.numeric(mu0)
+  for (iter in seq_len(max_iter)) {
+    eta <- pmin(3.5, pmax(-4.5, as.numeric(X %*% theta)))
+    mu <- exp(eta)
+    W <- w * pmax(1e-4, mu)
+    grad <- as.numeric(Xt %*% (w * (y - mu))) - lam * (theta - mu0)
+
+    diag_H <- as.numeric(Xt_sq %*% W) + lam
+    d_inv <- 1 / pmax(diag_H, 1e-12)
+
+    step <- numeric(n_p)
+    r <- grad
+    z <- d_inv * r
+    p_cg <- z
+    rz <- sum(r * z)
+    if (is.finite(rz) && rz > 1e-20) {
+      for (cg_it in seq_len(cg_max)) {
+        Ap <- as.numeric(Xt %*% (W * as.numeric(X %*% p_cg))) + lam * p_cg
+        denom <- sum(p_cg * Ap)
+        if (!is.finite(denom) || denom <= 1e-20) break
+        alpha <- rz / denom
+        step <- step + alpha * p_cg
+        r <- r - alpha * Ap
+        if (max(abs(r)) < tol) break
+        z <- d_inv * r
+        rz_new <- sum(r * z)
+        if (!is.finite(rz_new) || rz_new <= 1e-20) break
+        p_cg <- z + (rz_new / rz) * p_cg
+        rz <- rz_new
+      }
+    }
+
+    # Damped Newton safeguard against large Poisson steps
+    max_s <- max(abs(step))
+    if (max_s > 0.75) step <- step * (0.75 / max_s)
+    theta <- theta + step
+    if (max(abs(step)) < 1e-5) break
+  }
+
+  eta <- pmin(3.5, pmax(-4.5, as.numeric(X %*% theta)))
+  W <- w * pmax(1e-4, exp(eta))
+  diag_H <- as.numeric(Xt_sq %*% W) + lam
+  list(theta = theta, diag_var = 1 / pmax(diag_H, 1e-12))
+}
+
+#' Fit Two-Horizon Opponent-Adjusted Ridge Poisson/xG Team Strength Ratings
+#'
+#' Estimates strictly as-of attacking (`att`), defensive (`def`), and epistemic
+#' posterior variance (`att_var`, `def_var`) parameters for every team across all
+#' leagues using two-horizon exponential time decay and blended goals + xG.
+#'
+#' @param matches Data frame with `match_date`, `league`, `home_team`, `away_team`,
+#'   `home_goals`, `away_goals`, and optional `home_xg`, `away_xg`, `home_field`.
+#' @param as_of_date Strict cutoff date (`match_date <= as_of_date`).
+#' @param hl_fast Fast form decay half-life in days (default `90`).
+#' @param hl_slow Slow structural baseline half-life in days (default `450`).
+#' @param w_fast Weight on fast kernel (default `0.50`).
+#' @param xg_weight Blend weight on xG vs actual goals when xG is present (default `0.65`).
+#' @param lambda_team L2 penalty on team attack/defense (default `6.0`).
+#' @param lambda_league L2 penalty on league intercepts (default `1.0`).
+#' @param window_days Maximum lookback window in days (default `1460`, 4 years).
+#' @return A list with `teams` (data.frame of ratings + variances), `leagues`
+#'   (named numeric intercepts), `home_adv` (scalar home log-rate lift),
+#'   `as_of_date`, and `lambda_team`.
+#' @export
+fit_ridge_poisson_strength <- function(matches,
+                                       as_of_date = NULL,
+                                       hl_fast = 90,
+                                       hl_slow = 450,
+                                       w_fast = 0.50,
+                                       xg_weight = 0.65,
+                                       lambda_team = 6.0,
+                                       lambda_league = 1.0,
+                                       window_days = 1460) {
+  d <- as.data.frame(matches)
+  d$match_date <- as.Date(d$match_date)
+  if (is.null(as_of_date)) as_of_date <- max(d$match_date, na.rm = TRUE)
+  as_of_date <- as.Date(as_of_date)
+
+  keep <- !is.na(d$match_date) & d$match_date <= as_of_date &
+    d$match_date >= (as_of_date - window_days) &
+    !is.na(d$home_goals) & !is.na(d$away_goals) &
+    !is.na(d$home_team) & !is.na(d$away_team) &
+    d$home_team != d$away_team
+  d <- d[keep, , drop = FALSE]
+  n_m <- nrow(d)
+  if (n_m == 0L) {
+    return(list(teams = data.frame(), leagues = numeric(0), home_adv = 0.25,
+                as_of_date = as_of_date, lambda_team = lambda_team))
+  }
+
+  teams <- sort(unique(c(as.character(d$home_team), as.character(d$away_team))))
+  leagues <- sort(unique(as.character(d$league)))
+  n_t <- length(teams)
+  n_l <- length(leagues)
+
+  ih <- match(as.character(d$home_team), teams)
+  ia <- match(as.character(d$away_team), teams)
+  il <- match(as.character(d$league), leagues)
+
+  days_ago <- pmax(0, as.numeric(as_of_date - d$match_date))
+  time_w <- w_fast * 0.5^(days_ago / hl_fast) + (1 - w_fast) * 0.5^(days_ago / hl_slow)
+
+  # Blended goals + xG target (dramatically lower variance than raw goals alone)
+  has_xg <- ("home_xg" %in% names(d)) && ("away_xg" %in% names(d))
+  if (has_xg) {
+    ok_xg <- is.finite(d$home_xg) & is.finite(d$away_xg) & d$home_xg >= 0 & d$away_xg >= 0
+    yh <- ifelse(ok_xg, (1 - xg_weight) * d$home_goals + xg_weight * d$home_xg, d$home_goals)
+    ya <- ifelse(ok_xg, (1 - xg_weight) * d$away_goals + xg_weight * d$away_xg, d$away_goals)
+    # Slight downweight on goals-only matches where xG is unavailable
+    xg_mult <- ifelse(ok_xg, 1.0, 0.75)
+  } else {
+    yh <- as.numeric(d$home_goals)
+    ya <- as.numeric(d$away_goals)
+    xg_mult <- rep(1.0, n_m)
+  }
+
+  hf <- if ("home_field" %in% names(d)) {
+    ifelse(is.finite(d$home_field), as.numeric(d$home_field), 1.0)
+  } else if ("is_neutral_venue" %in% names(d)) {
+    ifelse(as.logical(d$is_neutral_venue), 0.0, 1.0)
+  } else {
+    rep(1.0, n_m)
+  }
+
+  # 2 * n_m directed goal-scoring observations:
+  #   obs 1..n_m: home team scoring vs away team (home indicator = +0.5 * hf)
+  #   obs n_m+1..2*n_m: away team scoring vs home team (home indicator = -0.5 * hf)
+  n_obs <- 2L * n_m
+  y_obs <- c(yh, ya)
+  w_obs <- c(time_w * xg_mult, time_w * xg_mult)
+  l_obs <- c(il, il)
+  att_i <- c(ih, ia)
+  def_j <- c(ia, ih)
+  h_ind <- c(0.5 * hf, -0.5 * hf)
+
+  # Parameter layout:
+  #   1 .. n_l               : league mean log-goals intercept
+  #   n_l + 1                : global home advantage (log-rate difference H - A)
+  #   n_l + 2 .. n_l + 1 + n_t           : team attack a_i
+  #   n_l + 2 + n_t .. n_l + 1 + 2*n_t   : team defense d_j (subtracted in eta)
+  col_ha <- n_l + 1L
+  off_att <- n_l + 1L
+  off_def <- n_l + 1L + n_t
+  n_cols <- n_l + 1L + 2L * n_t
+
+  r_idx <- seq_len(n_obs)
+  X <- Matrix::sparseMatrix(
+    i = c(r_idx, r_idx, r_idx, r_idx),
+    j = c(l_obs, rep(col_ha, n_obs), off_att + att_i, off_def + def_j),
+    x = c(rep(1.0, n_obs), h_ind, rep(1.0, n_obs), rep(-1.0, n_obs)),
+    dims = c(n_obs, n_cols)
+  )
+
+  lam <- numeric(n_cols)
+  lam[seq_len(n_l)] <- lambda_league
+  lam[col_ha] <- 0.5
+  lam[(off_att + 1L):n_cols] <- lambda_team
+
+  mean_log_g <- log(pmax(0.2, stats::weighted.mean(y_obs, w_obs)))
+  mu0 <- numeric(n_cols)
+  mu0[seq_len(n_l)] <- mean_log_g
+  mu0[col_ha] <- 0.25
+
+  fit <- .solve_poisson_irls_pcg(X, y_obs, w_obs, lam, mu0)
+  th <- fit$theta
+  vv <- fit$diag_var
+
+  # Effective decay-weighted matches per team (for epistemic/cold-start cuts)
+  eff_m <- as.numeric(rowsum(c(time_w, time_w), c(ih, ia), reorder = FALSE)[as.character(seq_len(n_t)), 1])
+  eff_m[is.na(eff_m)] <- 0
+
+  # Fast-only (hl=45d) residual momentum anchored to two-horizon solution
+  tw_fast <- 0.5^(days_ago / 45)
+  wf_obs <- c(tw_fast * xg_mult, tw_fast * xg_mult)
+  fit_f <- .solve_poisson_irls_pcg(X, y_obs, wf_obs, lam * 1.5, th, max_iter = 4L, cg_max = 35L)
+
+  att <- th[(off_att + 1L):(off_att + n_t)]
+  def <- th[(off_def + 1L):(off_def + n_t)]
+  att_f <- fit_f$theta[(off_att + 1L):(off_att + n_t)]
+  def_f <- fit_f$theta[(off_def + 1L):(off_def + n_t)]
+
+  lg_vec <- stats::setNames(th[seq_len(n_l)], leagues)
+
+  list(
+    teams = data.frame(
+      team = teams,
+      att = att,
+      def = def,
+      att_var = vv[(off_att + 1L):(off_att + n_t)],
+      def_var = vv[(off_def + 1L):(off_def + n_t)],
+      att_fast_delta = att_f - att,
+      def_fast_delta = def_f - def,
+      eff_matches = eff_m,
+      stringsAsFactors = FALSE
+    ),
+    leagues = lg_vec,
+    default_league_intercept = mean_log_g,
+    home_adv = th[col_ha],
+    as_of_date = as_of_date,
+    lambda_team = lambda_team
+  )
+}
+
+#' 5-point probabilists' Gauss-Hermite nodes and weights
+#' @keywords internal
+.gh_nodes_5 <- function() {
+  # Exact roots/weights of Hermite polynomial H_5(x / sqrt(2))
+  list(
+    z = c(-2.8569700138728056, -1.3556261799742659, 0.0, 1.3556261799742659, 2.8569700138728056),
+    w = c(0.011257411327720689, 0.22207592200561264, 0.5333333333333333, 0.22207592200561264, 0.011257411327720689)
+  )
+}
+
+#' Dixon-Coles 3-way probabilities integrated over epistemic & match-day variance
+#'
+#' Maps expected log-goal rates `(log_lam_h, log_lam_a)` and their posterior
+#' variances `(var_h, var_a)` to mutually coherent `(prob_H, prob_D, prob_A)`,
+#' expected goals, Over 2.5, and BTTS probabilities using 2D 5x5 Gauss-Hermite
+#' quadrature + Dixon-Coles low-score correlation `rho_dc`.
+#'
+#' @param log_lam_h,log_lam_a Numeric vectors of expected log-goal rates.
+#' @param var_h,var_a Epistemic variance vectors on `log_lam_h` and `log_lam_a`.
+#' @param rho_dc Dixon-Coles correlation parameter (typically `-0.08` to `-0.14`;
+#'   negative increases 0-0 and 1-1 draw mass).
+#' @param sigma_form Match-day correlated form SD on log-goal scale (default `0.15`).
+#' @param rho_form Correlation between home and away match-day shocks (negative
+#'   when a good day for Home raises Home xG and lowers Away xG, default `-0.45`).
+#' @param max_goals Truncation goal grid (default `8L`).
+#' @return A data.frame with `prob_H`, `prob_D`, `prob_A`, `exp_hg`, `exp_ag`,
+#'   `prob_over25`, `prob_btts`.
+#' @export
+dixon_coles_probs_gh <- function(log_lam_h,
+                                 log_lam_a,
+                                 var_h = 0,
+                                 var_a = 0,
+                                 rho_dc = -0.10,
+                                 sigma_form = 0.15,
+                                 rho_form = -0.45,
+                                 max_goals = 8L) {
+  n <- length(log_lam_h)
+  if (length(var_h) == 1L) var_h <- rep(var_h, n)
+  if (length(var_a) == 1L) var_a <- rep(var_a, n)
+
+  sf2 <- sigma_form^2
+  s11 <- pmax(1e-10, var_h + sf2)
+  s22 <- pmax(1e-10, var_a + sf2)
+  s12 <- rho_form * sf2
+
+  l11 <- sqrt(s11)
+  l21 <- s12 / l11
+  l22 <- sqrt(pmax(1e-10, s22 - l21^2))
+
+  gh <- .gh_nodes_5()
+  g_seq <- 0:max_goals
+  n_g <- length(g_seq)
+  # Precompute outcome masks over (n_g x n_g) scoreline grid
+  hg_mat <- matrix(rep(g_seq, times = n_g), nrow = n_g, ncol = n_g)
+  ag_mat <- matrix(rep(g_seq, each = n_g), nrow = n_g, ncol = n_g)
+  m_H <- as.vector(hg_mat > ag_mat)
+  m_D <- as.vector(hg_mat == ag_mat)
+  m_A <- as.vector(hg_mat < ag_mat)
+  m_O25 <- as.vector((hg_mat + ag_mat) >= 3L)
+  m_BTTS <- as.vector(hg_mat >= 1L & ag_mat >= 1L)
+  lfact <- lfactorial(g_seq)
+
+  # Helper: evaluate exact Dixon-Coles probabilities for vector (lam_h, lam_a)
+  eval_dc_vec <- function(lh, la) {
+    lh <- pmin(8.0, pmax(0.05, lh))
+    la <- pmin(8.0, pmax(0.05, la))
+    # Poisson matrices: n x n_g
+    # log P(G = g) = g * log(lam) - lam - lfact[g]
+    llh <- log(lh); lla <- log(la)
+    ph_mat <- exp(outer(llh, g_seq) - lh - rep(lfact, each = n))
+    pa_mat <- exp(outer(lla, g_seq) - la - rep(lfact, each = n))
+    # Normalize truncated tails
+    ph_mat <- ph_mat / rowSums(ph_mat)
+    pa_mat <- pa_mat / rowSums(pa_mat)
+
+    # Compute H/D/A directly from outer products without allocating n x 81 per call unnecessarily
+    # Note: n x 81 for n = 5000 is only 3 MB, very fast in R!
+    P <- matrix(0, nrow = n, ncol = n_g * n_g)
+    col_i <- 0L
+    for (ag_i in seq_len(n_g)) {
+      for (hg_i in seq_len(n_g)) {
+        col_i <- col_i + 1L
+        P[, col_i] <- ph_mat[, hg_i] * pa_mat[, ag_i]
+      }
+    }
+
+    # Dixon-Coles tau adjustment on (0,0), (1,0), (0,1), (1,1)
+    # Column indices in column-major order (hg varies fastest):
+    # (0,0)=1, (1,0)=2, (0,1)=n_g+1, (1,1)=n_g+2
+    if (abs(rho_dc) > 1e-8) {
+      # Clamp rho_dc so tau factors stay strictly positive
+      rho_eff <- pmax(-0.95 / pmax(lh * la, 1e-4),
+                      pmin(0.95 / pmax(pmax(lh, la), 1e-4), rho_dc))
+      tau00 <- pmax(0.05, 1 - lh * la * rho_eff)
+      tau10 <- pmax(0.05, 1 + la * rho_eff)
+      tau01 <- pmax(0.05, 1 + lh * rho_eff)
+      tau11 <- pmax(0.05, 1 - rho_eff)
+      P[, 1L] <- P[, 1L] * tau00
+      P[, 2L] <- P[, 2L] * tau10
+      P[, n_g + 1L] <- P[, n_g + 1L] * tau01
+      P[, n_g + 2L] <- P[, n_g + 2L] * tau11
+      P <- P / rowSums(P)
+    }
+
+    list(
+      pH = rowSums(P[, m_H, drop = FALSE]),
+      pD = rowSums(P[, m_D, drop = FALSE]),
+      pA = rowSums(P[, m_A, drop = FALSE]),
+      pO25 = rowSums(P[, m_O25, drop = FALSE]),
+      pBTTS = rowSums(P[, m_BTTS, drop = FALSE])
+    )
+  }
+
+  pH <- numeric(n); pD <- numeric(n); pA <- numeric(n)
+  pO25 <- numeric(n); pBTTS <- numeric(n)
+  exp_hg <- numeric(n); exp_ag <- numeric(n)
+
+  for (ia in seq_along(gh$z)) {
+    za <- gh$z[ia]; wa <- gh$w[ia]
+    lh_k <- exp(log_lam_h + l11 * za)
+    for (ib in seq_along(gh$z)) {
+      zb <- gh$z[ib]; wb <- gh$w[ib]
+      w_ab <- wa * wb
+      la_k <- exp(log_lam_a + l21 * za + l22 * zb)
+      dc <- eval_dc_vec(lh_k, la_k)
+      pH <- pH + w_ab * dc$pH
+      pD <- pD + w_ab * dc$pD
+      pA <- pA + w_ab * dc$pA
+      pO25 <- pO25 + w_ab * dc$pO25
+      pBTTS <- pBTTS + w_ab * dc$pBTTS
+      exp_hg <- exp_hg + w_ab * lh_k
+      exp_ag <- exp_ag + w_ab * la_k
+    }
+  }
+
+  tot <- pH + pD + pA
+  data.frame(
+    prob_H = pH / tot,
+    prob_D = pD / tot,
+    prob_A = pA / tot,
+    exp_hg = exp_hg,
+    exp_ag = exp_ag,
+    prob_over25 = pO25,
+    prob_btts = pBTTS
+  )
+}
