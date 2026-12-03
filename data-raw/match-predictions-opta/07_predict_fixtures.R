@@ -126,18 +126,21 @@ if (nrow(fixtures) == 0) {
   }
   # --- end issue #85 guard --------------------------------------------------
 
-  # Zero-fill kept INTACT for train/serve parity (step 04 trained on this).
+  # Preserve raw NA matrix for native-NA v7 outcome models (exact train/serve parity);
+  # goals models still receive zero-filled matrices matching step 05.
+  outcome_native_na <- isTRUE(outcome_result$native_na)
+  X_fix_raw <- X_fix
   X_fix[is.na(X_fix)] <- 0
 
   # Helper: run a segment's goals + outcome models on a feature matrix.
-  predict_block <- function(X, gm_seg, om_seg) {
-    X[is.na(X)] <- 0
-    d <- xgboost::xgb.DMatrix(data = X)
+  predict_block <- function(X_goals, X_out_base, gm_seg, om_seg) {
+    X_goals[is.na(X_goals)] <- 0
+    d <- xgboost::xgb.DMatrix(data = X_goals)
     hg <- stats::predict(gm_seg$home$model, d)
     ag <- stats::predict(gm_seg$away$model, d)
     gf <- cbind(pred_home_goals = hg, pred_away_goals = ag,
                 pred_goal_diff = hg - ag, pred_total_goals = hg + ag)
-    Xo <- cbind(X, gf)
+    Xo <- cbind(if (outcome_native_na) X_out_base else X_goals, gf)
     # Structurally empty: augmented_features is feature_cols + the four goal
     # columns (06_fit_outcome_model.R:39) and Xo carries exactly those. A gap
     # means steps 05 and 06 were fitted from different feature_cols vintages.
@@ -172,7 +175,8 @@ if (nrow(fixtures) == 0) {
   # mirror-negated `home_field`).
 
   fixtures_mir <- mirror_match_rows(fixtures)
-  X_mir <- as.matrix(fixtures_mir[, feature_cols, drop = FALSE])
+  X_mir_raw <- as.matrix(fixtures_mir[, feature_cols, drop = FALSE])
+  X_mir <- X_mir_raw
   X_mir[is.na(X_mir)] <- 0
 
   w_intl <- MATCH_INTL_BLEND_WEIGHT
@@ -182,10 +186,10 @@ if (nrow(fixtures) == 0) {
     pH = (1 - w_intl) * p$pH + w_intl * i$pH,
     pD = (1 - w_intl) * p$pD + w_intl * i$pD,
     pA = (1 - w_intl) * p$pA + w_intl * i$pA)
-  predict_routed <- function(X, is_intl) {
-    pooled <- predict_block(X, goals_models$pooled, outcome_result$pooled)
+  predict_routed <- function(X_g, X_raw, is_intl) {
+    pooled <- predict_block(X_g, X_raw, goals_models$pooled, outcome_result$pooled)
     if (!is_intl) return(pooled)
-    intl <- predict_block(X, goals_models$international, outcome_result$international)
+    intl <- predict_block(X_g, X_raw, goals_models$international, outcome_result$international)
     blend_preds(pooled, intl)
   }
 
@@ -200,8 +204,8 @@ if (nrow(fixtures) == 0) {
     message(sprintf("  Predicting %d %s fixtures (both orientations, averaged)...",
                     length(idx),
                     if (grp) "international (pooled+specialist blend)" else "domestic (pooled)"))
-    orig <- predict_routed(X_fix[idx, , drop = FALSE], grp)
-    mir  <- predict_routed(X_mir[idx, , drop = FALSE], grp)
+    orig <- predict_routed(X_fix[idx, , drop = FALSE], X_fix_raw[idx, , drop = FALSE], grp)
+    mir  <- predict_routed(X_mir[idx, , drop = FALSE], X_mir_raw[idx, , drop = FALSE], grp)
     # In the mirrored orientation the original home team is the away team.
     # H/A swap under mirroring and get averaged; draw doesn't swap, so the
     # orig draw probability IS the symmetrised value (averaging it with
