@@ -129,6 +129,24 @@ if ("venue" %in% names(dataset) && any(!is.na(dataset$venue))) {
   message("  No venue column — weather features skipped (add venue data for weather-adjusted predictions)")
 }
 
+# 6b. Add Strictly-Causal Motivation & Cup-Sandwich Lookahead Features ----
+
+message("  Adding late-season motivation and European cup-sandwich lookahead features...")
+dataset <- tryCatch(
+  add_match_motivation_features(dataset, join = TRUE),
+  error = function(e) {
+    message(sprintf("  Motivation features skipped: %s", e$message))
+    dataset
+  }
+)
+dataset <- tryCatch(
+  add_match_lookahead_features(dataset, join = TRUE),
+  error = function(e) {
+    message(sprintf("  Lookahead features skipped: %s", e$message))
+    dataset
+  }
+)
+
 # 7. Add Structural Features ----
 
 message("  Adding structural features...")

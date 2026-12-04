@@ -100,3 +100,32 @@ test_that("add_match_lookahead_features flags upcoming European cup sandwiches s
   mir <- mirror_match_rows(out)
   expect_equal(mir$next_cup4_diff, -out$next_cup4_diff)
 })
+
+test_that("fill_predicted_xi_for_fixtures backfills Lag-1 XI causally without overwriting confirmed lineups", {
+  df <- data.frame(
+    match_id = c("m1", "m2", "m3", "m4"),
+    match_date = as.Date(c("2026-01-01", "2026-01-08", "2026-01-15", "2026-01-16")),
+    match_status = c("Played", "Played", "Fixture", "Fixture"),
+    split = c("train", "train", "fixture", "fixture"),
+    home_team = c("A", "B", "A", "B"),
+    away_team = c("C", "A", "B", "C"),
+    home_sum_panna = c(10.0, 20.0, NA_real_, 25.0),
+    away_sum_panna = c(5.0, 12.0, NA_real_, NA_real_),
+    sum_panna_diff = c(5.0, 8.0, NA_real_, NA_real_),
+    stringsAsFactors = FALSE
+  )
+  out <- fill_predicted_xi_for_fixtures(df)
+  # m3: A's last played XI was 12.0 (away in m2), B's last played XI was 20.0 (home in m2)
+  expect_equal(out$home_sum_panna[3], 12.0)
+  expect_equal(out$away_sum_panna[3], 20.0)
+  expect_equal(out$sum_panna_diff[3], -8.0)
+  expect_true(out$pred_xi_filled[3])
+  # m4: B already has confirmed lineup 25.0 (MUST NOT be overwritten!); C gets Lag-1 = 5.0
+  expect_equal(out$home_sum_panna[4], 25.0)
+  expect_equal(out$away_sum_panna[4], 5.0)
+  expect_equal(out$sum_panna_diff[4], 20.0)
+  expect_true(out$pred_xi_filled[4])
+  # Played rows untouched
+  expect_false(out$pred_xi_filled[1])
+  expect_false(out$pred_xi_filled[2])
+})

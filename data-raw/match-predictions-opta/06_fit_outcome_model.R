@@ -118,16 +118,32 @@ fit_outcome_segment <- function(seg_name, train_df, val_df, goals_seg) {
                                    weight = w_train)
 
   ll <- acc <- NA_real_
+  mot_cal <- NULL
   if (has_val) {
     vp_raw <- stats::predict(outcome_model$model, xgboost::xgb.DMatrix(X_val))
     vp <- if (is.matrix(vp_raw)) vp_raw else matrix(vp_raw, ncol = 3, byrow = TRUE)
     ll  <- compute_multiclass_logloss(val_df$outcome_label, vp)
     acc <- mean(apply(vp, 1, which.max) - 1L == val_df$outcome_label)
+    if (identical(seg_name, "pooled") && nrow(val_df) >= 200L &&
+        all(c("stakes_diff", "dead_diff", "rel_fight_diff") %in% names(val_df))) {
+      res_str <- c("H", "D", "A")[val_df$outcome_label + 1L]
+      mot_cal <- tryCatch(
+        fit_motivation_calibrator(res_str, vp[, 1], vp[, 2], vp[, 3],
+                                  val_df$stakes_diff, val_df$dead_diff, val_df$rel_fight_diff),
+        error = function(e) NULL
+      )
+      if (!is.null(mot_cal)) {
+        message(sprintf("  Motivation calibrator fitted on val (n=%d): stakes=%.3f, dead=%.3f, rel=%.3f",
+                        nrow(val_df), mot_cal$beta[["stakes_diff"]],
+                        mot_cal$beta[["dead_diff"]], mot_cal$beta[["rel_fight_diff"]]))
+      }
+    }
   }
   message(sprintf("  Outcome model: %d rounds | val logloss=%.4f, accuracy=%.1f%%",
                   outcome_model$best_nrounds, ll, 100 * acc))
 
   list(model = outcome_model,
+       motivation_calibrator = mot_cal,
        val_metrics = list(logloss = ll, accuracy = acc, n_val = nrow(val_df)))
 }
 

@@ -41,6 +41,14 @@ augmented_features <- outcome_result$augmented_features
 # for every match, which is why "train" and "test" were already included.
 PREDICT_SPLITS <- c("fixture", "test", "val", "train")
 fixtures <- as.data.frame(match_dataset[match_dataset$split %in% PREDICT_SPLITS, ])
+# T-24h Pre-Lineup Parity: backfill missing XI strength features on unplayed
+# fixtures from each team's strictly causal Lag-1 played XI (confirmed T-60m
+# lineups are never overwritten).
+fixtures <- fill_predicted_xi_for_fixtures(fixtures, fixtures_only = TRUE)
+n_pred_xi <- sum(isTRUE(fixtures$pred_xi_filled) | (!is.na(fixtures$pred_xi_filled) & fixtures$pred_xi_filled))
+if (n_pred_xi > 0L) {
+  message(sprintf("  T-24h Lag-1 Predicted-XI backfilled on %d pre-lineup fixture(s)", n_pred_xi))
+}
 n_upcoming <- sum(match_dataset$split == "fixture")
 n_played <- nrow(fixtures) - n_upcoming
 message(sprintf("  %d matches to predict (%d played + %d upcoming)", nrow(fixtures), n_played, n_upcoming))
@@ -215,6 +223,23 @@ if (nrow(fixtures) == 0) {
     probs[idx, 1] <- (orig$pH + mir$pA) / 2
     probs[idx, 2] <- (orig$pD + mir$pD) / 2  # == orig$pD; left averaged for symmetry-of-form
     probs[idx, 3] <- (orig$pA + mir$pH) / 2
+  }
+
+  # Optional antisymmetric 3-way late-season motivation calibration (domestic matches)
+  mot_cal <- outcome_result$pooled$motivation_calibrator
+  if (!is.null(mot_cal) &&
+      all(c("stakes_diff", "dead_diff", "rel_fight_diff") %in% names(fixtures))) {
+    dom_idx <- which(!is_intl)
+    if (length(dom_idx) > 0L) {
+      cal_p <- apply_motivation_calibrator(
+        mot_cal, probs[dom_idx, 1], probs[dom_idx, 2], probs[dom_idx, 3],
+        fixtures$stakes_diff[dom_idx], fixtures$dead_diff[dom_idx], fixtures$rel_fight_diff[dom_idx]
+      )
+      probs[dom_idx, 1] <- cal_p$prob_H
+      probs[dom_idx, 2] <- cal_p$prob_D
+      probs[dom_idx, 3] <- cal_p$prob_A
+      message(sprintf("  Applied late-season motivation calibrator to %d domestic match(es)", length(dom_idx)))
+    }
   }
 
   # 8. Build Prediction Table ----
