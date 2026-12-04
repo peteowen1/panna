@@ -71,3 +71,23 @@ test_that("compute_matchup_style_features is strictly causal and captures set-pi
   expect_gt(m2$sp_matchup_diff, 0.0) # SetPieceFC threat x WeakDefFC vuln > reverse
   expect_gt(m2$direct_press_diff, 0.0)
 })
+
+test_that("price_football_asian_handicap and goal_line handle quarter/integer/half lines with exact symmetry", {
+  # Quarter line -0.75 vs swapped +0.75 MUST sum to exactly 1.0
+  ah <- price_football_asian_handicap(c(1.8, 1.1), c(1.1, 1.8), line_home = c(-0.75, 0.75))
+  expect_equal(ah$p_home_win + ah$p_home_half_win + ah$p_push + ah$p_home_half_loss + ah$p_home_loss,
+               c(1, 1), tolerance = 1e-12)
+  expect_equal(ah$p_home_fair[1], 1.0 - ah$p_home_fair[2], tolerance = 1e-12)
+  expect_gt(ah$p_home_half_win[1], 0.15) # margin == 1 is a half-win on -0.75
+
+  # DNB (line 0.0) gives exact non-zero push mass (draw) and symmetric 0.50 when equal
+  dnb <- price_football_asian_handicap(1.4, 1.4, line_home = 0.0)
+  expect_equal(dnb$p_home_fair, 0.50, tolerance = 1e-12)
+  expect_gt(dnb$p_push, 0.20)
+
+  # Goal line monotonicity: O/U 2.25 > O/U 2.5 > O/U 2.75
+  gl <- price_football_goal_line(c(1.5, 1.5, 1.5), c(1.2, 1.2, 1.2), total_line = c(2.25, 2.5, 2.75))
+  expect_gt(gl$p_over_fair[1], gl$p_over_fair[2])
+  expect_gt(gl$p_over_fair[2], gl$p_over_fair[3])
+  expect_equal(gl$p_over_fair + gl$p_under_fair, c(1, 1, 1), tolerance = 1e-12)
+})
