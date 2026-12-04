@@ -129,6 +129,24 @@ if ("venue" %in% names(dataset) && any(!is.na(dataset$venue))) {
   message("  No venue column — weather features skipped (add venue data for weather-adjusted predictions)")
 }
 
+# 6b. Add Strictly-Causal Motivation & Cup-Sandwich Lookahead Features ----
+
+message("  Adding late-season motivation and European cup-sandwich lookahead features...")
+dataset <- tryCatch(
+  add_match_motivation_features(dataset, join = TRUE),
+  error = function(e) {
+    message(sprintf("  Motivation features skipped: %s", e$message))
+    dataset
+  }
+)
+dataset <- tryCatch(
+  add_match_lookahead_features(dataset, join = TRUE),
+  error = function(e) {
+    message(sprintf("  Lookahead features skipped: %s", e$message))
+    dataset
+  }
+)
+
 # 7. Add Structural Features ----
 
 message("  Adding structural features...")
@@ -397,6 +415,14 @@ match_dataset$home_field[host_is_away] <- -1L
 message(sprintf("  WC2026 host advantage flagged: %d games (%d host-home, %d host-away)",
                 sum(host_is_home | host_is_away),
                 sum(host_is_home), sum(host_is_away)))
+
+# 9b. Strictly-Causal Creative Features (Model v7) ----
+# Adds lagged EWMA finishing luck, GK luck, cross-competition rest/short-rest/m14,
+# and newly-promoted shock (all mirror_match_rows()-compatible, zero leakage).
+message("\nAdding strictly-causal v7 creative, motivation & look-ahead cup features...")
+match_dataset <- add_match_creative_features(match_dataset)
+match_dataset <- add_match_motivation_features(match_dataset)
+match_dataset <- add_match_lookahead_features(match_dataset)
 
 # 10. Save ----
 

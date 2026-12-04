@@ -12,7 +12,8 @@ fit_outcome_xgb(
   nrounds = 500L,
   early_stopping = 30L,
   verbose = 1L,
-  group_ids = NULL
+  group_ids = NULL,
+  weight = NULL
 )
 }
 \arguments{

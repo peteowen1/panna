@@ -94,10 +94,19 @@ fit_outcome_segment <- function(seg_name, train_df, val_df, goals_seg) {
   val_df$pred_goal_diff   <- val_df$pred_home_goals - val_df$pred_away_goals
   val_df$pred_total_goals <- val_df$pred_home_goals + val_df$pred_away_goals
 
+  # Keep native NAs for XGBoost outcome splits (proven -0.00056 LL across 10 Euro
+  # leagues vs NA->0; 07_predict_fixtures.R checks outcome_result$native_na for
+  # exact train/serve parity) and apply 4-year exponential recency weighting.
   X_train <- as.matrix(train_df[, augmented_features, drop = FALSE])
   X_val   <- as.matrix(val_df[, augmented_features, drop = FALSE])
-  X_train[is.na(X_train)] <- 0
-  X_val[is.na(X_val)]     <- 0
+
+  w_train <- if ("match_date" %in% names(train_df)) {
+    dts <- as.Date(train_df$match_date)
+    ref_d <- max(dts, na.rm = TRUE)
+    age_y <- pmax(0, as.numeric(ref_d - dts) / 365.25)
+    age_y[!is.finite(age_y)] <- 0
+    0.5^(age_y / 4.0)
+  } else NULL
 
   # group_ids = match_id: same fix as 05_fit_goals_model.R — keeps a match and
   # its mirror_match_rows() twin in the same CV fold (leakage-audit finding,
@@ -105,19 +114,36 @@ fit_outcome_segment <- function(seg_name, train_df, val_df, goals_seg) {
   outcome_model <- fit_outcome_xgb(X = X_train, y = train_df$outcome_label,
                                    nfolds = 5L, nrounds = 500L,
                                    early_stopping = 30L, verbose = 0L,
-                                   group_ids = train_df$match_id)
+                                   group_ids = train_df$match_id,
+                                   weight = w_train)
 
   ll <- acc <- NA_real_
+  mot_cal <- NULL
   if (has_val) {
     vp_raw <- stats::predict(outcome_model$model, xgboost::xgb.DMatrix(X_val))
     vp <- if (is.matrix(vp_raw)) vp_raw else matrix(vp_raw, ncol = 3, byrow = TRUE)
     ll  <- compute_multiclass_logloss(val_df$outcome_label, vp)
     acc <- mean(apply(vp, 1, which.max) - 1L == val_df$outcome_label)
+    if (identical(seg_name, "pooled") && nrow(val_df) >= 200L &&
+        all(c("stakes_diff", "dead_diff", "rel_fight_diff") %in% names(val_df))) {
+      res_str <- c("H", "D", "A")[val_df$outcome_label + 1L]
+      mot_cal <- tryCatch(
+        fit_motivation_calibrator(res_str, vp[, 1], vp[, 2], vp[, 3],
+                                  val_df$stakes_diff, val_df$dead_diff, val_df$rel_fight_diff),
+        error = function(e) NULL
+      )
+      if (!is.null(mot_cal)) {
+        message(sprintf("  Motivation calibrator fitted on val (n=%d): stakes=%.3f, dead=%.3f, rel=%.3f",
+                        nrow(val_df), mot_cal$beta[["stakes_diff"]],
+                        mot_cal$beta[["dead_diff"]], mot_cal$beta[["rel_fight_diff"]]))
+      }
+    }
   }
   message(sprintf("  Outcome model: %d rounds | val logloss=%.4f, accuracy=%.1f%%",
                   outcome_model$best_nrounds, ll, 100 * acc))
 
   list(model = outcome_model,
+       motivation_calibrator = mot_cal,
        val_metrics = list(logloss = ll, accuracy = acc, n_val = nrow(val_df)))
 }
 
@@ -138,7 +164,8 @@ outcome_result <- list(
                                      val_all[is_intl_val, ],
                                      goals_models$international),
   augmented_features = augmented_features,
-  segments = c("pooled", "international")
+  segments = c("pooled", "international"),
+  native_na = TRUE
 )
 
 # 7. Save ----

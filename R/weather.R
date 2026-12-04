@@ -40,6 +40,14 @@ geocode_venue <- function(venue, country = NULL, use_nominatim = TRUE) {
     return(list(lat = row$lat, lon = row$lon, source = "reference"))
   }
 
+  # Check shared sportweather venue registry before calling Nominatim
+  if (requireNamespace("sportweather", quietly = TRUE)) {
+    sw_hit <- getExportedValue("sportweather", "sw_lookup_venue")(venue, sport = "football")
+    if (nrow(sw_hit) > 0L && is.finite(sw_hit$lat[1]) && is.finite(sw_hit$lon[1])) {
+      return(list(lat = sw_hit$lat[1], lon = sw_hit$lon[1], source = "sportweather"))
+    }
+  }
+
   # Fallback to Nominatim
   if (use_nominatim) {
     result <- tryCatch({
@@ -104,6 +112,28 @@ get_venue_coordinates <- function() {
 fetch_weather <- function(lat, lon, start_date, end_date) {
   start_date <- as.character(as.Date(start_date))
   end_date <- as.character(as.Date(end_date))
+
+  if (requireNamespace("sportweather", quietly = TRUE)) {
+    sw <- tryCatch(
+      getExportedValue("sportweather", "sw_fetch_daily")(lat, lon, start_date, end_date, mode = "auto"),
+      error = function(e) {
+        cli::cli_warn("sportweather API failed for ({lat}, {lon}): {e$message}")
+        NULL
+      }
+    )
+    if (!is.null(sw) && nrow(sw) > 0L) {
+      return(data.frame(
+        date = as.Date(sw$date),
+        temperature_max = as.numeric(sw$temp_max_c),
+        temperature_min = as.numeric(sw$temp_min_c),
+        precipitation = as.numeric(sw$rain_mm),
+        wind_speed_max = as.numeric(sw$wind_max_kmh),
+        humidity_mean = as.numeric(sw$humidity_mean),
+        stringsAsFactors = FALSE
+      ))
+    }
+    return(data.frame())
+  }
 
   # Choose API based on date
   today <- Sys.Date()
@@ -307,4 +337,67 @@ add_empty_weather_cols <- function(df) {
   df$log_precip <- NA_real_
   df$log_wind <- NA_real_
   impute_weather(df)
+}
+
+#' Add Roof-Aware `sportweather` Physics Features for Football Matches
+#'
+#' Computes roof-shielded wet-pitch/wet-ball severity (`wet_ball_index`),
+#' wind-gust disruption (`wind_disruption`), wet-bulb heat stress
+#' (`heat_stress_c`), aerodynamic carry (`carry_index`), and `roof_closed`
+#' using the shared `sportweather` package. Automatically shields retractable-roof
+#' European stadiums (e.g., Santiago Bernabeu, Veltins-Arena, Deutsche Bank Park,
+#' Stade Pierre-Mauroy, Johan Cruijff ArenA) during rain.
+#'
+#' @param df Data frame with football venue and weather columns.
+#' @param venue_col Venue column name (default `"venue"`).
+#' @param temp_col Temperature (C) column name (default `"temp_avg"`).
+#' @param rain_col Match rainfall (mm) column name (default `"precipitation_total"`).
+#' @param wind_col Wind speed (km/h) column name (default `"wind_avg"`).
+#' @param humidity_col Relative humidity (%) column name (default `"humidity_avg"`).
+#' @param pre_rain_col Optional pre-match 6-hour rainfall (mm) column name.
+#' @return A copy of `df` with `roof_closed`, `wet_ball_index`, `wind_disruption`,
+#'   `heat_stress_c`, and `carry_index` appended.
+#' @family weather
+#' @export
+add_sportweather_football_features <- function(df,
+                                               venue_col = "venue",
+                                               temp_col = "temp_avg",
+                                               rain_col = "precipitation_total",
+                                               wind_col = "wind_avg",
+                                               humidity_col = "humidity_avg",
+                                               pre_rain_col = NULL) {
+  if (!requireNamespace("sportweather", quietly = TRUE)) {
+    cli::cli_abort("Package {.pkg sportweather} is required for {.fn add_sportweather_football_features}.")
+  }
+  out <- df
+  n <- nrow(out)
+  if (n == 0L) return(out)
+
+  get_num <- function(col, default) {
+    if (!is.null(col) && col %in% names(out)) as.numeric(out[[col]]) else rep(default, n)
+  }
+
+  venues <- if (venue_col %in% names(out)) as.character(out[[venue_col]]) else rep(NA_character_, n)
+  vmeta <- getExportedValue("sportweather", "sw_lookup_venue")(venues, sport = "football")
+  roof_type <- vmeta$roof_type
+  elev <- ifelse(is.finite(vmeta$elevation_m), vmeta$elevation_m, 0.0)
+
+  rain <- get_num(rain_col, 0.0)
+  pre_rain <- if (!is.null(pre_rain_col) && pre_rain_col %in% names(out)) as.numeric(out[[pre_rain_col]]) else rep(0.0, n)
+  temp <- get_num(temp_col, 15.0)
+  wind <- get_num(wind_col, 12.0)
+  rh <- get_num(humidity_col, 65.0)
+
+  closed <- getExportedValue("sportweather", "sw_is_roof_closed")(roof_type, rain)
+  eff_roof <- ifelse(closed, "indoor", roof_type)
+  wb <- getExportedValue("sportweather", "sw_wet_ball_index")(pre_rain_6h_mm = pre_rain, match_rain_mm = rain, roof_type = roof_type)
+  wh <- getExportedValue("sportweather", "sw_wind_heat_stress")(temp_c = temp, rel_humidity = rh, wind_kmh = wind, roof_type = eff_roof)
+  air <- getExportedValue("sportweather", "sw_air_density_index")(temp_c = temp, rel_humidity = rh, elevation_m = elev)
+
+  out$roof_closed <- closed
+  out$wet_ball_index <- wb
+  out$wind_disruption <- wh$wind_disruption
+  out$heat_stress_c <- wh$heat_stress_c
+  out$carry_index <- air$carry_index
+  out
 }

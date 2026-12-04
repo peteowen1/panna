@@ -130,12 +130,31 @@ simulate_season <- function(predictions, completed,
     sim_points[is_draw, ai] <- sim_points[is_draw, ai] + points_draw
     sim_points[is_away_win, ai] <- sim_points[is_away_win, ai] + points_win
 
-    # Goal difference (simplified: sample from Poisson if goals available)
+    # Goal difference conditioned on the drawn W/D/L outcome (coherent scoreline
+    # sampling so a simulated win always has GD >= +1 and a draw always has GD == 0)
     if (has_goals) {
-      hg <- stats::rpois(n_sims, lambda = pmax(0.5, predictions$pred_home_goals[f]))
-      ag <- stats::rpois(n_sims, lambda = pmax(0.5, predictions$pred_away_goals[f]))
-      sim_gd[, hi] <- sim_gd[, hi] + (hg - ag)
-      sim_gd[, ai] <- sim_gd[, ai] + (ag - hg)
+      lh <- pmax(0.25, predictions$pred_home_goals[f])
+      la <- pmax(0.25, predictions$pred_away_goals[f])
+      g_seq <- 0:8
+      p_mat <- outer(stats::dpois(g_seq, lh), stats::dpois(g_seq, la))
+      gd_mat <- outer(g_seq, g_seq, "-")
+      gd_draw <- integer(n_sims)
+
+      n_hw <- sum(is_home_win)
+      if (n_hw > 0L) {
+        w_hw <- p_mat[gd_mat > 0]
+        gd_vals <- gd_mat[gd_mat > 0]
+        gd_draw[is_home_win] <- sample(gd_vals, n_hw, replace = TRUE, prob = w_hw)
+      }
+      n_aw <- sum(is_away_win)
+      if (n_aw > 0L) {
+        w_aw <- p_mat[gd_mat < 0]
+        gd_vals <- gd_mat[gd_mat < 0]
+        gd_draw[is_away_win] <- sample(gd_vals, n_aw, replace = TRUE, prob = w_aw)
+      }
+      # Draws have gd_draw == 0L by initialization
+      sim_gd[, hi] <- sim_gd[, hi] + gd_draw
+      sim_gd[, ai] <- sim_gd[, ai] - gd_draw
     }
   }
 

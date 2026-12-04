@@ -1242,12 +1242,16 @@ softprob_matrix <- function(probs, n_rows, n_class = 3L) {
 #' @keywords internal
 .fit_xgb_model <- function(X, y, params, nfolds = 5L, nrounds = 500L,
                            early_stopping = 30L, verbose = 1L,
-                           group_ids = NULL, seed = 20261019L) {
+                           group_ids = NULL, seed = 20261019L, weight = NULL) {
   if (!requireNamespace("xgboost", quietly = TRUE)) {
     cli::cli_abort("Package {.pkg xgboost} is required.")
   }
 
-  dtrain <- xgboost::xgb.DMatrix(data = X, label = y)
+  dtrain <- if (is.null(weight)) {
+    xgboost::xgb.DMatrix(data = X, label = y)
+  } else {
+    xgboost::xgb.DMatrix(data = X, label = y, weight = as.numeric(weight))
+  }
 
   cv_args <- list(
     params = params,
@@ -1341,20 +1345,24 @@ fit_goals_xgb <- function(X, y, nfolds = 5L, params = NULL,
 #' @keywords internal
 fit_outcome_xgb <- function(X, y, nfolds = 5L, params = NULL,
                               nrounds = 500L, early_stopping = 30L,
-                              verbose = 1L, group_ids = NULL) {
+                              verbose = 1L, group_ids = NULL, weight = NULL) {
   if (is.null(params)) {
     params <- list(
       objective = "multi:softprob",
       num_class = 3L,
       eval_metric = "mlogloss",
-      max_depth = 5L,
-      eta = 0.05,
+      tree_method = "hist",
+      max_depth = 4L,
+      eta = 0.03,
       subsample = 0.8,
-      colsample_bytree = 0.8,
-      min_child_weight = 10
+      colsample_bytree = 0.7,
+      min_child_weight = 25,
+      lambda = 4.0,
+      alpha = 0.5
     )
   }
-  .fit_xgb_model(X, y, params, nfolds, nrounds, early_stopping, verbose, group_ids)
+  .fit_xgb_model(X, y, params, nfolds, nrounds, early_stopping, verbose,
+                 group_ids = group_ids, weight = weight)
 }
 
 
