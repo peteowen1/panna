@@ -177,3 +177,117 @@ price_football_derivatives <- function(lambda_home,
     p_ah_home_m1_5 = p_ah_hm15, p_ah_home_p1_5 = p_ah_hp15
   )
 }
+
+#' Adjust T-24h expected goals using FPL availability gaps
+#'
+#' Applies a strictly-causal injury/availability multiplier from
+#' [summarise_fpl_team_availability()] to pre-match expected goals
+#' (`lambda_home`, `lambda_away`), attenuating a club's expected attack and
+#' slightly raising its expected goals conceded when high-minute / high-value
+#' starters are ruled out or doubtful.
+#'
+#' @param lambda_home,lambda_away Baseline expected goals vectors.
+#' @param home_missing_min_share,away_missing_min_share Missing expected-minutes
+#'   share (`[0, 1]`) for home and away teams.
+#' @param home_missing_cost_share,away_missing_cost_share Optional missing
+#'   squad-cost share (`[0, 1]`, defaults to `missing_min_share`).
+#' @param atk_elasticity Fractional attack drop per unit weighted absence
+#'   (default `0.35`, e.g., 20% key squad missing -> ~7% lower xG).
+#' @param def_elasticity Fractional opponent xG rise per unit weighted absence
+#'   (default `0.25`).
+#' @return A `data.frame` with `adj_lambda_home`, `adj_lambda_away`,
+#'   `home_avail_factor`, and `away_avail_factor`.
+#' @export
+apply_fpl_availability_adjustment <- function(lambda_home,
+                                              lambda_away,
+                                              home_missing_min_share = 0.0,
+                                              away_missing_min_share = 0.0,
+                                              home_missing_cost_share = home_missing_min_share,
+                                              away_missing_cost_share = away_missing_min_share,
+                                              atk_elasticity = 0.35,
+                                              def_elasticity = 0.25) {
+  lh <- pmax(0.05, as.numeric(lambda_home))
+  la <- pmax(0.05, as.numeric(lambda_away))
+  n <- max(length(lh), length(la))
+  rep_c <- function(x) {
+    v <- rep_len(as.numeric(x), n)
+    pmin(1.0, pmax(0.0, ifelse(is.finite(v), v, 0.0)))
+  }
+  lh <- rep_len(lh, n); la <- rep_len(la, n)
+  hm <- 0.5 * rep_c(home_missing_min_share) + 0.5 * rep_c(home_missing_cost_share)
+  am <- 0.5 * rep_c(away_missing_min_share) + 0.5 * rep_c(away_missing_cost_share)
+
+  h_atk <- exp(-atk_elasticity * hm)
+  a_atk <- exp(-atk_elasticity * am)
+  h_def_leak <- exp(def_elasticity * hm)
+  a_def_leak <- exp(def_elasticity * am)
+
+  data.frame(
+    adj_lambda_home = lh * h_atk * a_def_leak,
+    adj_lambda_away = la * a_atk * h_def_leak,
+    home_avail_factor = h_atk / h_def_leak,
+    away_avail_factor = a_atk / a_def_leak
+  )
+}
+
+#' Strictly-causal Opta Matchup-Style Tensor Features (Set-Piece & Pressing)
+#'
+#' Computes strictly lagged (`< match_date`) EWMA team style profiles from
+#' match-level tactical counts — **Set-Piece Threat vs Set-Piece Vulnerability**
+#' (`sp_xg_for` / `sp_xg_against`) and **Directness / Transition vs High-Press**
+#' (`direct_ratio`, `press_intensity`) — and produces symmetric matchup-interaction
+#' differentials for `(home_team, away_team)`.
+#'
+#' @param team_matches Data frame / `data.table` with one row per `(match_id,
+#'   match_date, team, is_home)` containing `sp_xg_for`, `sp_xg_against`, and
+#'   optional `direct_ratio` and `press_intensity`.
+#' @param alpha EWMA decay rate per match (default `0.15`).
+#' @return A `data.table` keyed by `match_id` with `sp_matchup_diff`
+#'   (`home_sp_threat * away_sp_vuln - away_sp_threat * home_sp_vuln`),
+#'   `direct_press_diff`, and lagged team style ratings.
+#' @export
+compute_matchup_style_features <- function(team_matches, alpha = 0.15) {
+  dt <- data.table::copy(data.table::as.data.table(team_matches))
+  if (nrow(dt) == 0L) return(data.table::data.table())
+  dt[, match_date := as.Date(match_date)]
+  if (!"direct_ratio" %in% names(dt)) dt[, direct_ratio := 0.0]
+  if (!"press_intensity" %in% names(dt)) dt[, press_intensity := 0.0]
+
+  data.table::setorderv(dt, c("team", "match_date", "match_id"))
+  lag_ewma <- function(x, a) {
+    n <- length(x)
+    out <- numeric(n)
+    if (n <= 1L) return(out)
+    cur <- 0.0
+    for (i in seq_len(n)) {
+      out[i] <- cur
+      v <- if (is.finite(x[i])) as.numeric(x[i]) else cur
+      cur <- (1.0 - a) * cur + a * v
+    }
+    out
+  }
+
+  dt[, `:=`(
+    ew_sp_for = lag_ewma(sp_xg_for, alpha),
+    ew_sp_agn = lag_ewma(sp_xg_against, alpha),
+    ew_direct = lag_ewma(direct_ratio, alpha),
+    ew_press  = lag_ewma(press_intensity, alpha)
+  ), by = team]
+
+  h <- dt[is_home == TRUE, .(
+    match_id,
+    h_sp_for = ew_sp_for, h_sp_agn = ew_sp_agn,
+    h_direct = ew_direct, h_press  = ew_press
+  )]
+  a <- dt[is_home == FALSE, .(
+    match_id,
+    a_sp_for = ew_sp_for, a_sp_agn = ew_sp_agn,
+    a_direct = ew_direct, a_press  = ew_press
+  )]
+  m <- merge(h, a, by = "match_id")
+  m[, `:=`(
+    sp_matchup_diff   = h_sp_for * a_sp_agn - a_sp_for * h_sp_agn,
+    direct_press_diff = h_direct * a_press  - a_direct * h_press
+  )]
+  m[]
+}
