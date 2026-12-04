@@ -111,6 +111,13 @@ jobs:
           needs: |
             devtools
 
+      - name: Install optional sportweather package
+        continue-on-error: true
+        env:
+          GITHUB_PAT: ${{ secrets.WORKFLOW_PAT || github.token }}
+        run: |
+          Rscript -e "pak::pkg_install('peteowen1/sportweather@dev', upgrade = FALSE)"
+
       - name: Download consolidated Opta data
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT || github.token }}
