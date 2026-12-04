@@ -33,6 +33,6 @@ of season played and far from all live boundaries; Pinnacle residual
 relegation-battle indicator (\verb{>= 70\%} of season played and within striking
 distance of the drop zone; Pinnacle residual \code{t = +12.35}).
 }
-All columns are 100\\% orientation-symmetric with \code{\link[=mirror_match_rows]{mirror_match_rows()}} and
+All columns are 100 percent orientation-symmetric with \code{\link[=mirror_match_rows]{mirror_match_rows()}} and
 strictly causal (only completed matches with \code{match_date < d} update the table).
 }

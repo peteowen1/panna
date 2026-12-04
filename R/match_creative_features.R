@@ -194,7 +194,7 @@ add_match_creative_features <- function(matches,
 #'     relegation-battle indicator (`>= 70%` of season played and within striking
 #'     distance of the drop zone; Pinnacle residual `t = +12.35`).
 #' }
-#' All columns are 100\% orientation-symmetric with [mirror_match_rows()] and
+#' All columns are 100 percent orientation-symmetric with [mirror_match_rows()] and
 #' strictly causal (only completed matches with `match_date < d` update the table).
 #'
 #' @param matches Data frame / `data.table` with `match_id`, `match_date`,
@@ -424,7 +424,7 @@ apply_motivation_calibrator <- function(cal, pH, pD, pA,
 #'   `"^(UCL|UEL|UECL)$|CHAMPIONS|EUROPA|CONFERENCE"`).
 #' @param join Logical; join columns onto `matches` (default `TRUE`).
 #' @return `matches` augmented with `home_next_cup4`, `away_next_cup4`, and
-#'   `next_cup4_diff` (100\% compatible with [mirror_match_rows()]).
+#'   `next_cup4_diff` (100 percent compatible with [mirror_match_rows()]).
 #' @export
 add_match_lookahead_features <- function(matches,
                                          window_days = 4L,

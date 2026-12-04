@@ -24,7 +24,7 @@ add_match_lookahead_features(
 }
 \value{
 \code{matches} augmented with \code{home_next_cup4}, \code{away_next_cup4}, and
-\code{next_cup4_diff} (100\\% compatible with \code{\link[=mirror_match_rows]{mirror_match_rows()}}).
+\code{next_cup4_diff} (100 percent compatible with \code{\link[=mirror_match_rows]{mirror_match_rows()}}).
 }
 \description{
 Flags domestic league fixtures where a team has a scheduled continental club
