@@ -1,0 +1,16 @@
+{
+  "verse": "panna",
+  "domain": "Football",
+  "champion_version": "v7 Regularised Mirrored XGBoost (native NA, Creative + Stakes + Cup Sandwich + FPL Bridge + sportweather)",
+  "market_free": true,
+  "primary_metric": "Pinnacle 10-Euro T-60m LL 0.96167 (+6.04% ROI) / T-24h 0.97013 (+2.33% ROI); BF n=985 T-60m 0.95727 vs 0.95867 (+13.24% Net ROI)",
+  "market_benchmark": "Pinnacle 10-Euro Closing (n=15,747) & Betfair Exchange Closing (n=985)",
+  "last_validated_date": "2026-12-04",
+  "frozen_holdout": null,
+  "experiment_log": "../docs/research-experiments-log.md",
+  "known_weaknesses": [
+    "Sharpest liquidity leagues ENG (+0.0165..+0.0248) & ITA (+0.0135..+0.0177)",
+    "Promoted clubs (+0.0081; needs Transfermarkt squad value & net spend prior)",
+    "T-24h pre-cup rotation (next_cup4_diff residual t=+3.07)"
+  ]
+}

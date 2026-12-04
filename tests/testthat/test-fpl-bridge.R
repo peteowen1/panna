@@ -40,3 +40,34 @@ test_that("load_fpl_availability handles missing directory gracefully and parses
     expect_true(all(summ$missing_min_share >= 0 & summ$missing_min_share <= 1))
   }
 })
+
+test_that("apply_fpl_availability_adjustment attenuates depleted squads symmetrically", {
+  adj <- apply_fpl_availability_adjustment(
+    lambda_home = c(1.6, 1.6), lambda_away = c(1.2, 1.2),
+    home_missing_min_share = c(0.30, 0.00), away_missing_min_share = c(0.00, 0.30)
+  )
+  expect_lt(adj$adj_lambda_home[1], 1.6)
+  expect_gt(adj$adj_lambda_away[1], 1.2)
+  expect_gt(adj$adj_lambda_home[2], 1.6)
+  expect_lt(adj$adj_lambda_away[2], 1.2)
+  expect_equal(adj$home_avail_factor[1], adj$away_avail_factor[2], tolerance = 1e-12)
+})
+
+test_that("compute_matchup_style_features is strictly causal and captures set-piece mismatches", {
+  tm <- data.table::data.table(
+    match_id   = c("m1", "m1", "m2", "m2"),
+    match_date = as.Date(c("2025-08-10", "2025-08-10", "2025-08-17", "2025-08-17")),
+    team       = c("SetPieceFC", "WeakDefFC", "SetPieceFC", "WeakDefFC"),
+    is_home    = c(TRUE, FALSE, TRUE, FALSE),
+    sp_xg_for      = c(1.2, 0.1, 0.0, 9.9), # m2 future values must NOT leak into m2!
+    sp_xg_against  = c(0.1, 1.4, 9.9, 0.0),
+    direct_ratio   = c(0.8, 0.2, 0.0, 0.0),
+    press_intensity = c(0.2, 0.9, 0.0, 0.0)
+  )
+  res <- compute_matchup_style_features(tm, alpha = 0.5)
+  m1 <- res[match_id == "m1"]
+  m2 <- res[match_id == "m2"]
+  expect_equal(m1$sp_matchup_diff, 0.0)
+  expect_gt(m2$sp_matchup_diff, 0.0) # SetPieceFC threat x WeakDefFC vuln > reverse
+  expect_gt(m2$direct_press_diff, 0.0)
+})
