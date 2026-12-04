@@ -677,6 +677,13 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
       events  <- load_opta_match_events(league, season = league_season)
       lineups <- load_opta_lineups(league, season = league_season)
       .stage("load events + lineups")
+      # The feed carries a second, events-only id for some players, so their
+      # lineup minutes and their actions never meet (panna#541). Map those event
+      # ids to the lineup id before anything reads either table. Built on the
+      # whole league-season, before the target_match_ids cut, so the 2-match
+      # repeat rule sees every match.
+      event_id_map <- build_event_lineup_id_map(events, lineups)
+      events <- apply_event_lineup_id_map(events, event_id_map)
       # Optional: restrict to specific match_ids (worker gate-fixture regen — only
       # the 2 reference matches need rebuilding, not the whole league-season).
       if (exists("target_match_ids")) {
@@ -700,6 +707,9 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
       # and deterministic given raw events. Use `league_season` in the key
       # so tournament years (WC 2014 vs 2018) get separate cache entries.
       spadl          <- get_or_build_spadl(events, league, league_season)
+      # The SPADL cache is keyed by league-season, not by ids, so it may hold the
+      # old event-only ids: remap it too (idempotent).
+      spadl          <- apply_event_lineup_id_map(spadl, event_id_map)
       .rss_note("after SPADL conversion")
       # The SPADL cache holds the whole league-season; keep it to the same
       # matches as the events, or a context xG model (v5) finds no pre-shot
