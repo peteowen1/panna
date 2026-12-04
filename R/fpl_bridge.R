@@ -178,6 +178,148 @@ price_football_derivatives <- function(lambda_home,
   )
 }
 
+#' Price ANY Football Asian Handicap (Half, Integer, or Quarter-Goal Line) via Dixon-Coles
+#'
+#' Handles half-lines (`-1.5, -0.5, +0.5`), integer lines (`-1.0, 0.0, +1.0` with
+#' push/void refund), and Asian quarter-lines (`-1.25, -0.75, -0.25, +0.25, +0.75`
+#' split 50/50 across `line - 0.25` and `line + 0.25`). Returns exact push-adjusted
+#' fair win probability `p_home_fair` (so `fair_odds_home = 1 / p_home_fair` has
+#' zero expected profit!) and exact full-win / half-win / push / half-loss / full-loss
+#' breakdown, preserving `1e-12` `Home <-> Away` symmetry.
+#'
+#' @param lambda_home,lambda_away Positive numeric vectors of expected goals.
+#' @param line_home Numeric vector of Home Asian Handicap lines (e.g. `-0.75` means
+#'   Home wins full at margin `>= 2`, half-win at margin `1`, loses at `<= 0`).
+#' @param rho Dixon-Coles low-score dependence parameter (default `-0.10`).
+#' @param max_goals Truncation grid size per team (default `10L`).
+#' @return A `data.frame` with `p_home_win`, `p_home_half_win`, `p_push`,
+#'   `p_home_half_loss`, `p_home_loss`, `p_home_fair`, `fair_odds_home`,
+#'   `fair_odds_away`.
+#' @export
+price_football_asian_handicap <- function(lambda_home,
+                                          lambda_away,
+                                          line_home = -0.5,
+                                          rho = -0.10,
+                                          max_goals = 10L) {
+  lh <- pmax(1e-4, as.numeric(lambda_home))
+  la <- pmax(1e-4, as.numeric(lambda_away))
+  n <- max(length(lh), length(la), length(line_home))
+  lh <- rep_len(lh, n); la <- rep_len(la, n); lhc <- rep_len(as.numeric(line_home), n)
+  G <- as.integer(max_goals); g <- 0:G
+  diff_mat <- outer(g, g, "-")
+
+  p_fw <- numeric(n); p_hw <- numeric(n); p_pu <- numeric(n)
+  p_hl <- numeric(n); p_fl <- numeric(n); p_fair <- numeric(n)
+
+  for (k in seq_len(n)) {
+    ph <- stats::dpois(g, lh[k]); pa <- stats::dpois(g, la[k])
+    M <- outer(ph, pa)
+    if (is.finite(rho) && abs(rho) > 1e-12) {
+      r_eff <- max(-0.95 / max(lh[k] * la[k], 1e-4), min(0.95 / max(lh[k], la[k], 1e-4), rho))
+      M[1L, 1L] <- M[1L, 1L] * max(0.05, 1.0 - lh[k] * la[k] * r_eff)
+      M[1L, 2L] <- M[1L, 2L] * max(0.05, 1.0 + lh[k] * r_eff)
+      M[2L, 1L] <- M[2L, 1L] * max(0.05, 1.0 + la[k] * r_eff)
+      M[2L, 2L] <- M[2L, 2L] * max(0.05, 1.0 - r_eff)
+    }
+    M <- M / sum(M)
+
+    # Quarter-line splits 50/50 across (l - 0.25) and (l + 0.25)
+    frac <- abs(lhc[k] - round(lhc[k]))
+    if (abs(frac - 0.25) < 1e-6) {
+      l1 <- lhc[k] - 0.25; l2 <- lhc[k] + 0.25
+      s1 <- ifelse(diff_mat + l1 > 1e-9, 1, ifelse(abs(diff_mat + l1) <= 1e-9, 0, -1))
+      s2 <- ifelse(diff_mat + l2 > 1e-9, 1, ifelse(abs(diff_mat + l2) <= 1e-9, 0, -1))
+      res <- 0.5 * (s1 + s2) # values in {-1, -0.5, 0, +0.5, +1}
+    } else {
+      res <- ifelse(diff_mat + lhc[k] > 1e-9, 1, ifelse(abs(diff_mat + lhc[k]) <= 1e-9, 0, -1))
+    }
+
+    p_fw[k] <- sum(M[res > 0.75])
+    p_hw[k] <- sum(M[res > 0.25 & res <= 0.75])
+    p_pu[k] <- sum(M[abs(res) <= 0.25])
+    p_hl[k] <- sum(M[res < -0.25 & res >= -0.75])
+    p_fl[k] <- sum(M[res < -0.75])
+
+    # Exact zero-EV decimal odds condition: (O - 1)*(p_fw + 0.5*p_hw) = p_fl + 0.5*p_hl
+    w_eff <- p_fw[k] + 0.5 * p_hw[k]
+    l_eff <- p_fl[k] + 0.5 * p_hl[k]
+    p_fair[k] <- if ((w_eff + l_eff) > 1e-12) w_eff / (w_eff + l_eff) else 0.5
+  }
+
+  data.frame(
+    p_home_win = p_fw,
+    p_home_half_win = p_hw,
+    p_push = p_pu,
+    p_home_half_loss = p_hl,
+    p_home_loss = p_fl,
+    p_home_fair = p_fair,
+    fair_odds_home = 1.0 / pmax(p_fair, 1e-6),
+    fair_odds_away = 1.0 / pmax(1.0 - p_fair, 1e-6)
+  )
+}
+
+#' Price ANY Football Asian Goal Total Line (Half, Integer, or Quarter Line) via Dixon-Coles
+#'
+#' Supports half-lines (`1.5, 2.5, 3.5`), integer lines (`2.0, 3.0`), and Asian
+#' quarter goal lines (`2.25, 2.75, 3.25`). Returns exact zero-EV Over/Under
+#' probabilities and fair decimal odds.
+#'
+#' @param lambda_home,lambda_away Positive numeric vectors of expected goals.
+#' @param total_line Numeric vector of goal lines (default `2.5`).
+#' @param rho Dixon-Coles low-score dependence parameter (default `-0.10`).
+#' @param max_goals Truncation grid size per team (default `10L`).
+#' @return A `data.frame` with `p_over_fair`, `p_under_fair`, `p_push`,
+#'   `fair_odds_over`, and `fair_odds_under`.
+#' @export
+price_football_goal_line <- function(lambda_home,
+                                     lambda_away,
+                                     total_line = 2.5,
+                                     rho = -0.10,
+                                     max_goals = 10L) {
+  lh <- pmax(1e-4, as.numeric(lambda_home))
+  la <- pmax(1e-4, as.numeric(lambda_away))
+  n <- max(length(lh), length(la), length(total_line))
+  lh <- rep_len(lh, n); la <- rep_len(la, n); tl <- rep_len(as.numeric(total_line), n)
+  G <- as.integer(max_goals); g <- 0:G
+  tot_mat <- outer(g, g, "+")
+
+  p_ov <- numeric(n); p_pu <- numeric(n)
+  for (k in seq_len(n)) {
+    ph <- stats::dpois(g, lh[k]); pa <- stats::dpois(g, la[k])
+    M <- outer(ph, pa)
+    if (is.finite(rho) && abs(rho) > 1e-12) {
+      r_eff <- max(-0.95 / max(lh[k] * la[k], 1e-4), min(0.95 / max(lh[k], la[k], 1e-4), rho))
+      M[1L, 1L] <- M[1L, 1L] * max(0.05, 1.0 - lh[k] * la[k] * r_eff)
+      M[1L, 2L] <- M[1L, 2L] * max(0.05, 1.0 + lh[k] * r_eff)
+      M[2L, 1L] <- M[2L, 1L] * max(0.05, 1.0 + la[k] * r_eff)
+      M[2L, 2L] <- M[2L, 2L] * max(0.05, 1.0 - r_eff)
+    }
+    M <- M / sum(M)
+
+    frac <- abs(tl[k] - round(tl[k]))
+    if (abs(frac - 0.25) < 1e-6) {
+      l1 <- tl[k] - 0.25; l2 <- tl[k] + 0.25
+      s1 <- ifelse(tot_mat > l1 + 1e-9, 1, ifelse(abs(tot_mat - l1) <= 1e-9, 0, -1))
+      s2 <- ifelse(tot_mat > l2 + 1e-9, 1, ifelse(abs(tot_mat - l2) <= 1e-9, 0, -1))
+      res <- 0.5 * (s1 + s2)
+    } else {
+      res <- ifelse(tot_mat > tl[k] + 1e-9, 1, ifelse(abs(tot_mat - tl[k]) <= 1e-9, 0, -1))
+    }
+    w_eff <- sum(M[res > 0.75]) + 0.5 * sum(M[res > 0.25 & res <= 0.75])
+    l_eff <- sum(M[res < -0.75]) + 0.5 * sum(M[res < -0.25 & res >= -0.75])
+    p_pu[k] <- sum(M[abs(res) <= 0.25])
+    p_ov[k] <- if ((w_eff + l_eff) > 1e-12) w_eff / (w_eff + l_eff) else 0.5
+  }
+
+  data.frame(
+    p_over_fair = p_ov,
+    p_under_fair = 1.0 - p_ov,
+    p_push = p_pu,
+    fair_odds_over = 1.0 / pmax(p_ov, 1e-6),
+    fair_odds_under = 1.0 / pmax(1.0 - p_ov, 1e-6)
+  )
+}
+
 #' Adjust T-24h expected goals using FPL availability gaps
 #'
 #' Applies a strictly-causal injury/availability multiplier from
