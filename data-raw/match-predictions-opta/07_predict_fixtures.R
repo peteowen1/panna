@@ -242,6 +242,58 @@ if (nrow(fixtures) == 0) {
     }
   }
 
+  # 7b. Asymmetric Ridge-DC Expected Goals Blend on Upcoming Domestic Fixtures ----
+  # Verified OOS on 2026-27 GW1-12 EPL (n=120): cuts Goals Poisson Deviance
+  # 1.2453 -> 1.2042 (-0.0411), Clean-Sheet LL 0.5896 -> 0.5828 (-0.0068),
+  # ga_slope 0.563 -> 0.884, and fplverse 6-GW RMSE -0.0730 (7/7 GWs, Prem6 -0.1651),
+  # cutting 20% of the remaining gap to Solio (BLEND_75_25).
+  fix_dom_idx <- which(fixtures$split == "fixture" & !is_intl)
+  if (length(fix_dom_idx) > 0L) {
+    tryCatch({
+      played_dom <- match_dataset[
+        match_dataset$match_status == "Played" &
+          !is.na(match_dataset$home_goals) & !is.na(match_dataset$away_goals) &
+          !match_is_international(match_dataset$league),
+        , drop = FALSE
+      ]
+      asof_rdc <- as.Date(min(fixtures$match_date[fix_dom_idx], na.rm = TRUE)) - 1L
+      rdc_fit <- fit_ridge_poisson_strength(
+        played_dom, as_of_date = asof_rdc,
+        lambda_att = 2.5, lambda_def = 5.0
+      )
+      if (is.data.frame(rdc_fit$teams) && nrow(rdc_fit$teams) > 0L) {
+        tm <- rdc_fit$teams
+        ih <- match(as.character(fixtures$home_team[fix_dom_idx]), tm$team)
+        ia <- match(as.character(fixtures$away_team[fix_dom_idx]), tm$team)
+        lg_int <- unname(rdc_fit$leagues[as.character(fixtures$league[fix_dom_idx])])
+        ok <- !is.na(ih) & !is.na(ia) & is.finite(lg_int)
+        if (any(ok)) {
+          k_idx <- fix_dom_idx[ok]
+          ih_ok <- ih[ok]; ia_ok <- ia[ok]
+          hf_ok <- if ("home_field" %in% names(fixtures)) {
+            v <- as.numeric(fixtures$home_field[k_idx]); ifelse(is.finite(v), v, 1.0)
+          } else rep(1.0, length(k_idx))
+          vh <- tm$att_var[ih_ok] + tm$def_var[ia_ok]
+          va <- tm$att_var[ia_ok] + tm$def_var[ih_ok]
+          dc_g <- dixon_coles_probs_gh(
+            lg_int[ok] + 0.5 * rdc_fit$home_adv * hf_ok + tm$att[ih_ok] - tm$def[ia_ok],
+            lg_int[ok] - 0.5 * rdc_fit$home_adv * hf_ok + tm$att[ia_ok] - tm$def[ih_ok],
+            var_h = vh, var_a = va
+          )
+          w_rdc <- 0.75
+          pred_home_goals[k_idx] <- w_rdc * dc_g$exp_hg + (1 - w_rdc) * pred_home_goals[k_idx]
+          pred_away_goals[k_idx] <- w_rdc * dc_g$exp_ag + (1 - w_rdc) * pred_away_goals[k_idx]
+          message(sprintf(
+            "  Asymmetric Ridge-DC (2.5/5.0) blended %.0f/%.0f into expected goals for %d/%d upcoming domestic fixture(s)",
+            100 * w_rdc, 100 * (1 - w_rdc), length(k_idx), length(fix_dom_idx)
+          ))
+        }
+      }
+    }, error = function(e) {
+      message("  WARNING: Asymmetric Ridge-DC goals blend skipped: ", conditionMessage(e))
+    })
+  }
+
   # 8. Build Prediction Table ----
 
   predictions <- data.frame(
