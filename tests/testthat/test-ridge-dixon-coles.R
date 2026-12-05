@@ -1,0 +1,47 @@
+test_that("fit_ridge_poisson_strength supports asymmetric att/def shrinkage and Bayesian mu0 priors", {
+  dates <- seq.Date(as.Date("2025-08-15"), by = "7 days", length.out = 6)
+  matches <- data.frame(
+    match_date = rep(dates, each = 2),
+    league = "ENG",
+    home_team = rep(c("Strong", "Weak"), 6),
+    away_team = rep(c("Weak", "Strong"), 6),
+    home_goals = rep(c(3, 0), 6),
+    away_goals = rep(c(0, 3), 6),
+    home_xg = rep(c(2.6, 0.4), 6),
+    away_xg = rep(c(0.4, 2.6), 6),
+    stringsAsFactors = FALSE
+  )
+
+  # Default asymmetric: lambda_att = 2.5, lambda_def = 5.0
+  fit_asym <- fit_ridge_poisson_strength(matches, as_of_date = as.Date("2025-10-01"))
+  expect_equal(fit_asym$lambda_att, 2.5)
+  expect_equal(fit_asym$lambda_def, 5.0)
+  st <- fit_asym$teams[fit_asym$teams$team == "Strong", ]
+  expect_true(st$att > 0 && st$def > 0)
+  # Because lambda_def (5.0) > lambda_att (2.5) on perfectly symmetric scoring/conceding data,
+  # defence is shrunk closer to 0 than attack!
+  expect_true(abs(st$def) < abs(st$att))
+
+  # Explicit symmetric lambda_team backward compatibility
+  fit_sym <- fit_ridge_poisson_strength(matches, as_of_date = as.Date("2025-10-01"), lambda_team = 6.0)
+  expect_equal(fit_sym$lambda_att, 6.0)
+  expect_equal(fit_sym$lambda_def, 6.0)
+
+  # Bayesian prior mean mu0_att / mu0_def shifts estimates smoothly in prior direction
+  prior_att <- c(Strong = 0.0, Weak = 0.40)
+  prior_def <- c(Strong = 0.0, Weak = 0.30)
+  fit_pr <- fit_ridge_poisson_strength(matches, as_of_date = as.Date("2025-10-01"),
+                                       mu0_att = prior_att, mu0_def = prior_def)
+  wk0 <- fit_asym$teams[fit_asym$teams$team == "Weak", ]
+  wk1 <- fit_pr$teams[fit_pr$teams$team == "Weak", ]
+  expect_true(wk1$att > wk0$att)
+  expect_true(wk1$def > wk0$def)
+})
+
+test_that("dixon_coles_probs_gh probabilities sum to 1 and preserve home/away symmetry", {
+  p1 <- dixon_coles_probs_gh(c(log(1.8), log(1.1)), c(log(1.1), log(1.8)), var_h = 0.04, var_a = 0.04)
+  expect_equal(p1$prob_H + p1$prob_D + p1$prob_A, c(1, 1), tolerance = 1e-12)
+  expect_equal(p1$prob_H[1], p1$prob_A[2], tolerance = 1e-6)
+  expect_equal(p1$prob_D[1], p1$prob_D[2], tolerance = 1e-6)
+  expect_equal(p1$exp_hg[1], p1$exp_ag[2], tolerance = 1e-6)
+})
