@@ -267,9 +267,17 @@ if (nrow(fixtures) == 0) {
         pl_lg <- played_dom[as.character(played_dom$league) == lg, , drop = FALSE]
         if (nrow(pl_lg) < 30L) next
         asof_rdc <- as.Date(min(fixtures$match_date[lg_idx], na.rm = TRUE)) - 1L
+        active_lg_teams <- unique(c(as.character(fixtures$home_team[lg_idx]),
+                                    as.character(fixtures$away_team[lg_idx])))
+        pr_mu0 <- compute_player_rating_priors(
+          played_dom, active_teams = active_lg_teams,
+          as_of_date = asof_rdc, scale = 0.50
+        )
         rdc_fit <- fit_ridge_poisson_strength(
           pl_lg, as_of_date = asof_rdc,
-          xg_weight = 0.80, lambda_att = 2.5, lambda_def = 5.0
+          xg_weight = 0.80, lambda_att = 2.5, lambda_def = 5.0,
+          mu0_att = if (!is.null(pr_mu0)) pr_mu0$mu0_att else NULL,
+          mu0_def = if (!is.null(pr_mu0)) pr_mu0$mu0_def else NULL
         )
         if (!is.data.frame(rdc_fit$teams) || nrow(rdc_fit$teams) == 0L) next
         tm <- rdc_fit$teams
@@ -277,9 +285,19 @@ if (nrow(fixtures) == 0) {
         if (!is.finite(lg_int)) lg_int <- rdc_fit$default_league_intercept
         ih <- match(as.character(fixtures$home_team[lg_idx]), tm$team)
         ia <- match(as.character(fixtures$away_team[lg_idx]), tm$team)
-        # Promoted clubs with no top-flight matches yet get neutral 0 prior + epistemic var 0.15
-        ah <- ifelse(is.na(ih), 0, tm$att[ih]); dh <- ifelse(is.na(ih), 0, tm$def[ih])
-        aa <- ifelse(is.na(ia), 0, tm$att[ia]); da <- ifelse(is.na(ia), 0, tm$def[ia])
+        # Promoted clubs with no top-flight matches yet fall back to causal player-rating prior (else 0)
+        fb_a <- function(tms) {
+          if (is.null(pr_mu0)) return(rep(0, length(tms)))
+          v <- unname(pr_mu0$mu0_att[as.character(tms)]); ifelse(is.finite(v), v, 0)
+        }
+        fb_d <- function(tms) {
+          if (is.null(pr_mu0)) return(rep(0, length(tms)))
+          v <- unname(pr_mu0$mu0_def[as.character(tms)]); ifelse(is.finite(v), v, 0)
+        }
+        ah <- ifelse(is.na(ih), fb_a(fixtures$home_team[lg_idx]), tm$att[ih])
+        dh <- ifelse(is.na(ih), fb_d(fixtures$home_team[lg_idx]), tm$def[ih])
+        aa <- ifelse(is.na(ia), fb_a(fixtures$away_team[lg_idx]), tm$att[ia])
+        da <- ifelse(is.na(ia), fb_d(fixtures$away_team[lg_idx]), tm$def[ia])
         vh <- ifelse(is.na(ih), 0.15, tm$att_var[ih]) + ifelse(is.na(ia), 0.15, tm$def_var[ia])
         va <- ifelse(is.na(ia), 0.15, tm$att_var[ia]) + ifelse(is.na(ih), 0.15, tm$def_var[ih])
         hf_ok <- if ("home_field" %in% names(fixtures)) {

@@ -45,3 +45,30 @@ test_that("dixon_coles_probs_gh probabilities sum to 1 and preserve home/away sy
   expect_equal(p1$prob_D[1], p1$prob_D[2], tolerance = 1e-6)
   expect_equal(p1$exp_hg[1], p1$exp_ag[2], tolerance = 1e-6)
 })
+
+test_that("compute_player_rating_priors is strictly causal, centered, and preserves EPR/OSR/DSR signs", {
+  m <- data.frame(
+    match_date = as.Date(c("2025-08-10", "2025-08-10", "2025-08-17", "2025-08-17", "2025-09-01")),
+    home_team = c("A", "C", "B", "D", "D"),
+    away_team = c("B", "D", "A", "C", "A"),
+    home_sum_epr_off = c(3.0, 1.0, 2.0, -1.0, 99.0),
+    away_sum_epr_off = c(2.0, -1.0, 3.0, 1.0, -99.0),
+    home_sum_epr_def = c(2.0, 0.5, 1.0, -1.5, 99.0),
+    away_sum_epr_def = c(1.0, -1.5, 2.0, 0.5, -99.0),
+    home_sum_osr     = c(4.0, 1.0, 2.5, -1.0, 99.0),
+    away_sum_osr     = c(2.5, -1.0, 4.0, 1.0, -99.0),
+    home_sum_dsr     = c(-2.0, 0.5, -0.5, 2.0, -99.0),
+    away_sum_dsr     = c(-0.5, 2.0, -2.0, 0.5, 99.0),
+    stringsAsFactors = FALSE
+  )
+  pr <- compute_player_rating_priors(m, active_teams = c("A", "B", "C", "D"),
+                                     as_of_date = as.Date("2025-08-20"), scale = 0.50)
+  expect_true(is.list(pr) && all(c("mu0_att", "mu0_def") %in% names(pr)))
+  expect_equal(mean(pr$mu0_att), 0, tolerance = 1e-12)
+  expect_equal(mean(pr$mu0_def), 0, tolerance = 1e-12)
+  # Future row (2025-09-01 with D=+99 / A=-99) must be ignored strictly!
+  expect_true(pr$mu0_att[["A"]] > pr$mu0_att[["D"]])
+  expect_true(pr$mu0_def[["A"]] > pr$mu0_def[["D"]])
+  # Graceful NULL fallback when rating columns are missing
+  expect_null(compute_player_rating_priors(m[, 1:3], active_teams = c("A", "B", "C", "D")))
+})
