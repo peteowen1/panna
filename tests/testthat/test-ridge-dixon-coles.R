@@ -71,4 +71,9 @@ test_that("compute_player_rating_priors is strictly causal, centered, and preser
   expect_true(pr$mu0_def[["A"]] > pr$mu0_def[["D"]])
   # Graceful NULL fallback when rating columns are missing
   expect_null(compute_player_rating_priors(m[, 1:3], active_teams = c("A", "B", "C", "D")))
+  # data.table input produces identical priors
+  pr_dt <- compute_player_rating_priors(data.table::as.data.table(m),
+                                        active_teams = c("A", "B", "C", "D"),
+                                        as_of_date = as.Date("2025-08-20"), scale = 0.50)
+  expect_equal(pr_dt, pr, tolerance = 1e-12)
 })
