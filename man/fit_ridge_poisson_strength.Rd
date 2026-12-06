@@ -11,7 +11,11 @@ fit_ridge_poisson_strength(
   hl_slow = 450,
   w_fast = 0.5,
   xg_weight = 0.65,
-  lambda_team = 6,
+  lambda_team = NULL,
+  lambda_att = NULL,
+  lambda_def = NULL,
+  mu0_att = NULL,
+  mu0_def = NULL,
   lambda_league = 1,
   window_days = 1460,
   prev_fit = NULL
@@ -31,7 +35,18 @@ fit_ridge_poisson_strength(
 
 \item{xg_weight}{Blend weight on xG vs actual goals when xG is present (default \code{0.65}).}
 
-\item{lambda_team}{L2 penalty on team attack/defense (default \code{6.0}).}
+\item{lambda_team}{Default L2 penalty fallback when \code{lambda_att}/\code{lambda_def}
+are \code{NULL} (default \code{NULL}; defaults to asymmetric \code{lambda_att = 2.5},
+\code{lambda_def = 5.0} verified on 5-yr Big-5 OOS \verb{n = 9,083} matches).}
+
+\item{lambda_att}{L2 penalty on team attack (default \code{2.5}; attack has lower
+luck variance than defence, Owen 2016).}
+
+\item{lambda_def}{L2 penalty on team defence (default \code{5.0}; shrinks noisy
+defensive rates 2x harder than attack).}
+
+\item{mu0_att, mu0_def}{Optional named numeric vectors of team prior means
+(e.g., centered Transfermarkt squad-value priors) keyed by team identifier.}
 
 \item{lambda_league}{L2 penalty on league intercepts (default \code{1.0}).}
 
@@ -43,7 +58,7 @@ to warm-start IRLS-PCG (~3-4x faster for sequential expanding snapshots).}
 \value{
 A list with \code{teams} (data.frame of ratings + variances), \code{leagues}
 (named numeric intercepts), \code{home_adv} (scalar home log-rate lift),
-\code{as_of_date}, and \code{lambda_team}.
+\code{as_of_date}, \code{lambda_att}, \code{lambda_def}, and \code{lambda_team}.
 }
 \description{
 Estimates strictly as-of attacking (\code{att}), defensive (\code{def}), and epistemic
