@@ -462,7 +462,7 @@ compute_player_rating_priors <- function(matches,
   active_teams <- active_teams[!is.na(active_teams) & nzchar(active_teams)]
   if (length(active_teams) < 4L) return(NULL)
 
-  d <- matches[, req, drop = FALSE]
+  d <- as.data.frame(matches)[, req, drop = FALSE]
   d$match_date <- as.Date(d$match_date)
   if (!is.null(as_of_date)) {
     as_of_date <- as.Date(as_of_date)
