@@ -44,6 +44,13 @@ test_that("dixon_coles_probs_gh probabilities sum to 1 and preserve home/away sy
   expect_equal(p1$prob_H[1], p1$prob_A[2], tolerance = 1e-6)
   expect_equal(p1$prob_D[1], p1$prob_D[2], tolerance = 1e-6)
   expect_equal(p1$exp_hg[1], p1$exp_ag[2], tolerance = 1e-6)
+  # Asian Handicap symmetry & monotonicity
+  expect_equal(p1$prob_ah_h_m15[1], 1 - p1$prob_ah_h_p15[2], tolerance = 1e-6)
+  expect_equal(p1$prob_ah_h_00[1], 1 - p1$prob_ah_h_00[2], tolerance = 1e-6)
+  expect_true(all(p1$prob_ah_h_m15 <= p1$prob_ah_h_m05 + 1e-9 &
+                    p1$prob_ah_h_m05 <= p1$prob_ah_h_00 + 1e-9 &
+                    p1$prob_ah_h_00 <= p1$prob_ah_h_p05 + 1e-9 &
+                    p1$prob_ah_h_p05 <= p1$prob_ah_h_p15 + 1e-9))
 })
 
 test_that("compute_player_rating_priors is strictly causal, centered, and preserves EPR/OSR/DSR signs", {

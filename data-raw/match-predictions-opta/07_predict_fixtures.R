@@ -322,6 +322,12 @@ if (nrow(fixtures) == 0) {
   }
 
   # 8. Build Prediction Table ----
+  # Compute calibrated 2D GH Dixon-Coles derivative probabilities (O/U 2.5, BTTS, Asian Handicap)
+  deriv_dc <- dixon_coles_probs_gh(
+    log(pmax(0.05, pred_home_goals)),
+    log(pmax(0.05, pred_away_goals)),
+    var_h = 0.02, var_a = 0.02
+  )
 
   predictions <- data.frame(
     match_id = fixtures$match_id,
@@ -335,6 +341,12 @@ if (nrow(fixtures) == 0) {
     prob_H = round(probs[, 1], 3),
     prob_D = round(probs[, 2], 3),
     prob_A = round(probs[, 3], 3),
+    prob_over25 = round(deriv_dc$prob_over25, 3),
+    prob_btts = round(deriv_dc$prob_btts, 3),
+    prob_ah_h_m15 = round(deriv_dc$prob_ah_h_m15, 3),
+    prob_ah_h_00 = round(probs[, 1] / pmax(1e-9, probs[, 1] + probs[, 3]), 3),
+    prob_ah_h_p15 = round(deriv_dc$prob_ah_h_p15, 3),
+    model_version = "v7",
     predicted_result = c("H", "D", "A")[apply(probs, 1, which.max)],
     status = ifelse(fixtures$split == "fixture", "fixture", "played"),
     # issue #85: soft flag for fixtures whose strength features largely failed
@@ -387,7 +399,9 @@ if (nrow(fixtures) == 0) {
   published <- predictions
   in_sample <- published$split == "train"
   published[in_sample, c("pred_home_goals", "pred_away_goals",
-                         "prob_H", "prob_D", "prob_A")] <- NA_real_
+                         "prob_H", "prob_D", "prob_A",
+                         "prob_over25", "prob_btts",
+                         "prob_ah_h_m15", "prob_ah_h_00", "prob_ah_h_p15")] <- NA_real_
   published$predicted_result[in_sample] <- NA_character_
   if (any(!is.na(published$prob_H[published$split == "train"]))) {
     stop("07: an in-sample (split == 'train') row still carries probabilities in the published copy")

@@ -510,7 +510,7 @@ fill_predicted_xi_for_fixtures <- function(matches,
 
   nms <- names(dt)
   if (is.null(xi_bases)) {
-    h_cand <- grep("^home_(sum|avg|max|min|gk|stdev|sk)_", nms, value = TRUE)
+    h_cand <- grep("^home_(sum|avg|max|min|gk|stdev|sk|n)_", nms, value = TRUE)
     bases <- sub("^home_", "", h_cand)
     xi_bases <- bases[paste0("away_", bases) %in% nms]
   }
@@ -602,12 +602,12 @@ fill_predicted_xi_for_fixtures <- function(matches,
     if (filled_i) {
       data.table::set(out, i, "pred_xi_filled", TRUE)
       for (b in xi_bases) {
-        dc <- paste0(b, "_diff")
-        if (dc %in% nms) {
-          hv <- out[[paste0("home_", b)]][i]
-          av <- out[[paste0("away_", b)]][i]
-          if (!is.na(hv) && !is.na(av)) {
-            data.table::set(out, i, dc, hv - av)
+        hv <- out[[paste0("home_", b)]][i]
+        av <- out[[paste0("away_", b)]][i]
+        if (!is.na(hv) && !is.na(av)) {
+          for (dc in unique(c(paste0(b, "_diff"), paste0("diff_", b),
+                              if (identical(b, "n_u23")) "diff_u23" else character()))) {
+            if (dc %in% nms) data.table::set(out, i, dc, hv - av)
           }
         }
       }

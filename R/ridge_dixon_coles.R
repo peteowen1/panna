@@ -336,6 +336,8 @@ dixon_coles_probs_gh <- function(log_lam_h,
   m_A <- as.vector(hg_mat < ag_mat)
   m_O25 <- as.vector((hg_mat + ag_mat) >= 3L)
   m_BTTS <- as.vector(hg_mat >= 1L & ag_mat >= 1L)
+  m_H2 <- as.vector((hg_mat - ag_mat) >= 2L)
+  m_A2 <- as.vector((ag_mat - hg_mat) >= 2L)
   lfact <- lfactorial(g_seq)
 
   # Helper: evaluate exact Dixon-Coles probabilities for vector (lam_h, lam_a)
@@ -385,12 +387,15 @@ dixon_coles_probs_gh <- function(log_lam_h,
       pD = rowSums(P[, m_D, drop = FALSE]),
       pA = rowSums(P[, m_A, drop = FALSE]),
       pO25 = rowSums(P[, m_O25, drop = FALSE]),
-      pBTTS = rowSums(P[, m_BTTS, drop = FALSE])
+      pBTTS = rowSums(P[, m_BTTS, drop = FALSE]),
+      pH2 = rowSums(P[, m_H2, drop = FALSE]),
+      pA2 = rowSums(P[, m_A2, drop = FALSE])
     )
   }
 
   pH <- numeric(n); pD <- numeric(n); pA <- numeric(n)
   pO25 <- numeric(n); pBTTS <- numeric(n)
+  pH2 <- numeric(n); pA2 <- numeric(n)
   exp_hg <- numeric(n); exp_ag <- numeric(n)
 
   for (ia in seq_along(gh$z)) {
@@ -406,20 +411,28 @@ dixon_coles_probs_gh <- function(log_lam_h,
       pA <- pA + w_ab * dc$pA
       pO25 <- pO25 + w_ab * dc$pO25
       pBTTS <- pBTTS + w_ab * dc$pBTTS
+      pH2 <- pH2 + w_ab * dc$pH2
+      pA2 <- pA2 + w_ab * dc$pA2
       exp_hg <- exp_hg + w_ab * lh_k
       exp_ag <- exp_ag + w_ab * la_k
     }
   }
 
   tot <- pH + pD + pA
+  pH_n <- pH / tot; pD_n <- pD / tot; pA_n <- pA / tot
   data.frame(
-    prob_H = pH / tot,
-    prob_D = pD / tot,
-    prob_A = pA / tot,
+    prob_H = pH_n,
+    prob_D = pD_n,
+    prob_A = pA_n,
     exp_hg = exp_hg,
     exp_ag = exp_ag,
     prob_over25 = pO25,
-    prob_btts = pBTTS
+    prob_btts = pBTTS,
+    prob_ah_h_m15 = pH2 / tot,
+    prob_ah_h_m05 = pH_n,
+    prob_ah_h_00 = pH_n / pmax(1e-9, pH_n + pA_n),
+    prob_ah_h_p05 = pH_n + pD_n,
+    prob_ah_h_p15 = 1.0 - (pA2 / tot)
   )
 }
 

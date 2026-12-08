@@ -288,6 +288,7 @@ aggregate_lineup_ratings <- function(lineups, ratings, season_end_year,
     #   2. largest lineup_weight    (override: highest EM share)
     #   3. largest panna            (final tie-break: best GK on paper)
     gk_idx <- which(pos_group == "gk")
+    gk_top_i <- NA_integer_
     gk_panna_val <- if (length(gk_idx) > 0) {
       gk_priority <- if (exists("is_starter_pred", inherits = FALSE)) {
         as.integer(is_starter_pred[gk_idx])
@@ -295,12 +296,17 @@ aggregate_lineup_ratings <- function(lineups, ratings, season_end_year,
         rep(0L, length(gk_idx))
       }
       gk_order <- order(-gk_priority, -w[gk_idx], -panna[gk_idx])
-      panna[gk_idx[gk_order[1L]]]
+      gk_top_i <- gk_idx[gk_order[1L]]
+      panna[gk_top_i]
     } else 0
 
     def_idx <- pos_group == "def"
     mid_idx <- pos_group == "mid"
     fwd_idx <- pos_group == "fwd"
+    wmax <- function(x, mask) {
+      if (sum(mask) == 0 || all(is.na(x[mask]))) return(0)
+      max(x[mask], na.rm = TRUE)
+    }
 
     # Weighted mean over a boolean mask. Returns 0 when the mask is empty,
     # all values are NA, or total weight in the mask is 0 -- matching the
@@ -340,6 +346,9 @@ aggregate_lineup_ratings <- function(lineups, ratings, season_end_year,
       avg_mid_defense = wmean(defense, mid_idx),
       avg_fwd_offense = wmean(offense, fwd_idx),
       avg_fwd_defense = wmean(defense, fwd_idx),
+      max_fwd_panna = wmax(panna, fwd_idx),
+      max_fwd_offense = wmax(offense, fwd_idx),
+      n_fwd = sum(fwd_idx),
       n_rated_players = n_rated
     )
 
@@ -348,6 +357,7 @@ aggregate_lineup_ratings <- function(lineups, ratings, season_end_year,
       base$sum_epr <- sum(w * epr)
       base$sum_epr_off <- sum(w * epr_offensive)
       base$sum_epr_def <- sum(w * epr_defensive)
+      base$gk_epr_def <- if (!is.na(gk_top_i) && is.finite(epr_defensive[gk_top_i])) epr_defensive[gk_top_i] else 0
     }
 
     # WPA rating features
@@ -374,12 +384,14 @@ aggregate_lineup_ratings <- function(lineups, ratings, season_end_year,
         base$avg_def_osr <- wmean(osr, def_idx)
         base$avg_mid_osr <- wmean(osr, mid_idx)
         base$avg_fwd_osr <- wmean(osr, fwd_idx)
+        base$max_fwd_osr <- wmax(osr, fwd_idx)
       }
       if ("dsr" %in% names(.SD)) {
         base$sum_dsr <- sum(w * dsr)
         base$avg_def_dsr <- wmean(dsr, def_idx)
         base$avg_mid_dsr <- wmean(dsr, mid_idx)
         base$avg_fwd_dsr <- wmean(dsr, fwd_idx)
+        base$gk_dsr <- if (!is.na(gk_top_i) && is.finite(dsr[gk_top_i])) dsr[gk_top_i] else 0
       }
     }
 
