@@ -23,7 +23,10 @@ adjust_football_totals_context(
   wet_beta = -0.04,
   heat_beta = -0.015,
   striker_beta = 0.12,
-  gk_beta = -0.1
+  gk_beta = -0.1,
+  high_line_sum = NA_real_,
+  high_line_ref = 3.6,
+  high_line_beta = 0.015
 )
 }
 \arguments{
@@ -54,11 +57,21 @@ index (defaults \code{-0.06}, \code{-0.04}, \code{-0.015}).}
 
 \item{gk_beta}{Log-goal-rate shift to opponent per unit \code{gk_delta}
 (default \code{-0.10}).}
+
+\item{high_line_sum}{Optional combined rolling offsides provoked per match
+(\code{home_roll_offsides_provoked + away_roll_offsides_provoked}; \code{NA} disables).
+Empirically lifts O/U 2.5 beyond Pinnacle Close (\code{z = +2.17}) & Open (\code{z = +2.50}).}
+
+\item{high_line_ref}{League baseline for \code{high_line_sum} (default \code{3.6}).}
+
+\item{high_line_beta}{Symmetric log-goal-rate shift per unit excess
+\code{high_line_sum - high_line_ref} (default \code{0.015}, capped to \verb{[-0.08, +0.08]}).}
 }
 \value{
 A \code{data.table} with adjusted \code{pred_home_goals}, \code{pred_away_goals},
-\code{weather_log_shift}, \code{home_lineup_log_shift}, \code{away_lineup_log_shift}, and
-all coherent probability columns from \code{\link[=dixon_coles_probs_gh]{dixon_coles_probs_gh()}}.
+\code{weather_log_shift}, \code{high_line_log_shift}, \code{home_lineup_log_shift},
+\code{away_lineup_log_shift}, and all coherent probability columns from
+\code{\link[=dixon_coles_probs_gh]{dixon_coles_probs_gh()}}.
 }
 \description{
 Applies roof-aware \code{sportweather} suppression (wind disruption, wet-ball

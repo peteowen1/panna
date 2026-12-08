@@ -7,7 +7,8 @@
 build_symmetric_totals_features(
   df,
   bases = c("sum_osr", "sum_dsr", "sum_epr_off", "sum_epr_def", "max_fwd_osr", "gk_dsr",
-    "gk_panna", "avg_fwd_osr", "roll_xg_for", "roll_xg_ag")
+    "gk_panna", "avg_fwd_osr", "roll_xg_for", "roll_xg_ag", "roll_op_xg_for",
+    "roll_op_xg_ag", "roll_offsides_provoked")
 )
 }
 \arguments{

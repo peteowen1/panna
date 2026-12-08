@@ -41,11 +41,62 @@ test_that("compute_lineup_striker_gk_deltas and build_symmetric_totals_features 
   expect_equal(d$striker_delta, -0.9, tolerance = 1e-10)
   expect_equal(d$gk_delta, -0.7, tolerance = 1e-10)
 
-  df1 <- data.frame(home_sum_osr = 3.2, away_sum_osr = 2.1, home_roll_xg_for = 1.8, away_roll_xg_for = 1.1, home_roll_xg_ag = 0.9, away_roll_xg_ag = 1.5)
-  df2 <- data.frame(home_sum_osr = 2.1, away_sum_osr = 3.2, home_roll_xg_for = 1.1, away_roll_xg_for = 1.8, home_roll_xg_ag = 1.5, away_roll_xg_ag = 0.9)
+  df1 <- data.frame(
+    home_sum_osr = 3.2, away_sum_osr = 2.1,
+    home_roll_xg_for = 1.8, away_roll_xg_for = 1.1,
+    home_roll_xg_ag = 0.9, away_roll_xg_ag = 1.5,
+    home_roll_op_xg_for = 1.4, away_roll_op_xg_for = 0.8,
+    home_roll_op_xg_ag = 0.7, away_roll_op_xg_ag = 1.2,
+    home_roll_offsides_provoked = 2.8, away_roll_offsides_provoked = 2.1
+  )
+  df2 <- data.frame(
+    home_sum_osr = 2.1, away_sum_osr = 3.2,
+    home_roll_xg_for = 1.1, away_roll_xg_for = 1.8,
+    home_roll_xg_ag = 1.5, away_roll_xg_ag = 0.9,
+    home_roll_op_xg_for = 0.8, away_roll_op_xg_for = 1.4,
+    home_roll_op_xg_ag = 1.2, away_roll_op_xg_ag = 0.7,
+    home_roll_offsides_provoked = 2.1, away_roll_offsides_provoked = 2.8
+  )
   f1 <- build_symmetric_totals_features(df1)
   f2 <- build_symmetric_totals_features(df2)
   expect_equal(f1$sum_sum_osr, f2$sum_sum_osr)
   expect_equal(f1$absd_sum_osr, f2$absd_sum_osr)
   expect_equal(f1$tot_xg_matchup, f2$tot_xg_matchup)
+  expect_equal(f1$tot_op_xg_matchup, f2$tot_op_xg_matchup)
+  expect_equal(f1$sum_high_line, f2$sum_high_line)
+  expect_equal(f1$sum_high_line, 4.9, tolerance = 1e-10)
+})
+
+test_that("compute_opta_totals_tactics is strictly causal and high_line_sum lifts O/U 2.5 cleanly", {
+  # 6 chronological matches between team A and team B: match 6 must use ONLY matches 1..5
+  fx <- data.frame(
+    match_id = paste0("m", 1:6),
+    match_date = as.Date("2025-01-01") + seq(0, 35, by = 7),
+    home_team_id = rep("A", 6),
+    away_team_id = rep("B", 6)
+  )
+  tm <- data.frame(
+    match_id = rep(paste0("m", 1:6), each = 2),
+    team_id = rep(c("A", "B"), times = 6),
+    op_xg = c(1.0, 0.5, 1.0, 0.5, 1.0, 0.5, 1.0, 0.5, 1.0, 0.5, 9.9, 9.9),
+    offsides_provoked = c(3.0, 2.0, 3.0, 2.0, 3.0, 2.0, 3.0, 2.0, 3.0, 2.0, 99.0, 99.0)
+  )
+  res <- compute_opta_totals_tactics(fx, tm, window = 15L, min_matches = 5L)
+  m5 <- res[match_id == "m5"]
+  m6 <- res[match_id == "m6"]
+  # First 5 matches must be NA (min_matches = 5 prior matches)
+  expect_true(is.na(m5$home_roll_op_xg_for))
+  # Match 6 uses ONLY matches 1..5 (9.9 and 99.0 in match 6 must NOT leak!)
+  expect_equal(m6$home_roll_op_xg_for, 1.0, tolerance = 1e-10)
+  expect_equal(m6$home_roll_op_xg_ag, 0.5, tolerance = 1e-10)
+  expect_equal(m6$away_roll_op_xg_for, 0.5, tolerance = 1e-10)
+  expect_equal(m6$sum_high_line, 5.0, tolerance = 1e-10)
+
+  # High-line adjustment lifts Over 2.5 symmetrically and is zero when NA or at baseline
+  base <- adjust_football_totals_context(1.45, 1.25)
+  hi <- adjust_football_totals_context(1.45, 1.25, high_line_sum = 6.0)
+  lo <- adjust_football_totals_context(1.45, 1.25, high_line_sum = 1.6)
+  expect_gt(hi$prob_over25, base$prob_over25)
+  expect_lt(lo$prob_over25, base$prob_over25)
+  expect_equal(adjust_football_totals_context(1.45, 1.25, high_line_sum = 3.6)$prob_over25, base$prob_over25, tolerance = 1e-10)
 })
