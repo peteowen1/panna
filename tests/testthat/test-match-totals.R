@@ -4,11 +4,14 @@ test_that("adjust_football_totals_context handles roof-closed invariance, weathe
   expect_equal(base$pred_away_goals, 1.20, tolerance = 1e-6)
   expect_equal(base$prob_H + base$prob_D + base$prob_A, 1.0, tolerance = 1e-6)
 
-  # Heavy wind + rain suppresses expected goals & Over 2.5
+  # Heavy wind suppresses expected goals & Over 2.5 (n=2,812 Euro-10 calibrated wind_beta=-0.08, wet_beta=0.0)
   storm <- adjust_football_totals_context(1.50, 1.20, wind_disruption = 1.5, wet_ball_index = 1.2, roof_closed = FALSE)
   expect_lt(storm$pred_home_goals, base$pred_home_goals)
   expect_lt(storm$pred_away_goals, base$pred_away_goals)
   expect_lt(storm$prob_over25, base$prob_over25)
+  # Calm rain alone has zero default suppression (wet_beta = 0.0 empirically on modern drained turf)
+  calm_rain <- adjust_football_totals_context(1.50, 1.20, wind_disruption = 0.0, wet_ball_index = 1.5, roof_closed = FALSE)
+  expect_equal(calm_rain$prob_over25, base$prob_over25, tolerance = 1e-10)
 
   # Roof closed zeros outdoor weather completely
   indoor <- adjust_football_totals_context(1.50, 1.20, wind_disruption = 1.5, wet_ball_index = 1.2, roof_closed = TRUE)
@@ -99,4 +102,21 @@ test_that("compute_opta_totals_tactics is strictly causal and high_line_sum lift
   expect_gt(hi$prob_over25, base$prob_over25)
   expect_lt(lo$prob_over25, base$prob_over25)
   expect_equal(adjust_football_totals_context(1.45, 1.25, high_line_sum = 3.6)$prob_over25, base$prob_over25, tolerance = 1e-10)
+
+  # compute_xi_u23_counts counts only starters strictly under 23 on match_date
+  fx_u <- data.frame(match_id = "m1", match_date = as.Date("2025-10-01"), home_team_id = "H", away_team_id = "A")
+  lu_u <- data.frame(
+    match_id = rep("m1", 5),
+    team_id = c("H", "H", "H", "A", "A"),
+    player_id = c("p1", "p2", "p3", "p4", "p5"),
+    is_starter = c(TRUE, TRUE, FALSE, TRUE, TRUE)
+  )
+  pl_u <- data.frame(
+    player_id = c("p1", "p2", "p3", "p4", "p5"),
+    dob = as.Date(c("2004-05-01", "2003-08-01", "2005-01-01", "1998-01-01", "2004-01-01"))
+  )
+  u_res <- compute_xi_u23_counts(fx_u, lu_u, pl_u)
+  expect_equal(u_res$home_n_u23, 2L)
+  expect_equal(u_res$away_n_u23, 1L)
+  expect_equal(u_res$diff_u23, 1L)
 })
