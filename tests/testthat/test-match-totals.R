@@ -119,4 +119,28 @@ test_that("compute_opta_totals_tactics is strictly causal and high_line_sum lift
   expect_equal(u_res$home_n_u23, 2L)
   expect_equal(u_res$away_n_u23, 1L)
   expect_equal(u_res$diff_u23, 1L)
+
+  # Mirror symmetry + Lag-1 predicted-XI backfill parity on new Opta tactics & U23 cols
+  m_df <- data.frame(
+    match_id = c("m1", "m2"),
+    match_date = as.Date(c("2025-10-01", "2025-10-08")),
+    match_status = c("Played", "Fixture"),
+    home_team = c("TeamA", "TeamA"),
+    away_team = c("TeamB", "TeamB"),
+    home_roll_op_xg_for = c(1.4, 1.4), away_roll_op_xg_for = c(0.8, 0.8),
+    tot_op_xg_matchup = c(2.2, 2.2), sum_high_line = c(4.9, 4.9),
+    home_n_u23 = c(3, NA_real_), away_n_u23 = c(1, NA_real_), diff_u23 = c(2, NA_real_)
+  )
+  mir <- mirror_match_rows(m_df[1, , drop = FALSE])
+  expect_equal(mir$home_roll_op_xg_for, 0.8)
+  expect_equal(mir$home_n_u23, 1)
+  expect_equal(mir$away_n_u23, 3)
+  expect_equal(mir$diff_u23, -2)
+  expect_equal(mir$tot_op_xg_matchup, 2.2)
+  expect_equal(mir$sum_high_line, 4.9)
+
+  bf <- fill_predicted_xi_for_fixtures(m_df, fixtures_only = TRUE)
+  expect_equal(bf$home_n_u23[2], 3)
+  expect_equal(bf$away_n_u23[2], 1)
+  expect_equal(bf$diff_u23[2], 2)
 })

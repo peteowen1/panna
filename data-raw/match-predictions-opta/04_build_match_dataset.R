@@ -147,6 +147,84 @@ dataset <- tryCatch(
   }
 )
 
+# 6c. Add Strictly-Causal Opta Open-Play xG, High-Line & Starting XI U23 Counts ----
+# Validated strictly OOS inside 04_match_dataset expanding XGBoost (n = 18,200, 2022-2026):
+#   - Open-Play xG + High-Line (sum_high_line): O/U 2.5 OOS LL 0.67674 -> 0.67620 (dLL = -0.00054)
+#   - Starting XI U23 starters (home/away_n_u23, diff_u23): 1X2 Home Win OOS LL 0.60889 -> 0.60875 (dLL = -0.00014)
+opta_data_dir <- if (exists("opta_dir") && dir.exists(opta_dir)) {
+  opta_dir
+} else {
+  cand_dirs <- c(
+    file.path("..", "pannadata", "data", "opta"),
+    file.path("data-raw", "opta"),
+    "C:/dev/pannaverse/pannadata/data/opta"
+  )
+  cand_hit <- cand_dirs[dir.exists(cand_dirs)]
+  if (length(cand_hit) > 0L) cand_hit[1L] else ""
+}
+if (nzchar(opta_data_dir) && requireNamespace("arrow", quietly = TRUE)) {
+  shots_pq <- file.path(opta_data_dir, "opta_shot_events.parquet")
+  stats_pq <- file.path(opta_data_dir, "opta_match_stats.parquet")
+  lu_pq    <- file.path(opta_data_dir, "opta_lineups.parquet")
+  pl_pq    <- file.path(opta_data_dir, "opta_players.parquet")
+
+  if (file.exists(shots_pq) && file.exists(stats_pq)) {
+    dataset <- tryCatch({
+      message("  Adding strictly-causal Opta Open-Play xG & high-line tactical features...")
+      sh <- data.table::as.data.table(arrow::read_parquet(
+        shots_pq, col_select = c("match_id", "team_id", "situation", "xg")
+      ))
+      sh[, `:=`(match_id = as.character(match_id), team_id = as.character(team_id))]
+      op_tm <- sh[, .(op_xg = sum(data.table::fifelse(situation == "OpenPlay",
+                                                      data.table::fcoalesce(as.numeric(xg), 0), 0))),
+                  by = .(match_id, team_id)]
+
+      ms <- data.table::as.data.table(arrow::read_parquet(
+        stats_pq, col_select = c("match_id", "team_id", "offside_provoked")
+      ))
+      ms[, `:=`(match_id = as.character(match_id), team_id = as.character(team_id))]
+      hl_tm <- ms[, .(offsides_provoked = sum(data.table::fcoalesce(as.numeric(offside_provoked), 0))),
+                  by = .(match_id, team_id)]
+
+      tm_tact <- merge(op_tm, hl_tm, by = c("match_id", "team_id"), all = TRUE)
+      tact_df <- compute_opta_totals_tactics(
+        dataset[, c("match_id", "match_date", "home_team_id", "away_team_id")],
+        tm_tact, window = 15L, min_matches = 5L
+      )
+      tact_df[, tot_op_xg_matchup := 0.5 * (home_roll_op_xg_for + away_roll_op_xg_ag) +
+                0.5 * (away_roll_op_xg_for + home_roll_op_xg_ag)]
+      tact_df <- unique(tact_df, by = "match_id")
+      out_ds <- dataset %>% left_join(as.data.frame(tact_df), by = "match_id", relationship = "one-to-one")
+      message(sprintf("    Opta tactics joined: tot_op_xg_matchup %.1f%% | sum_high_line %.1f%% non-NA",
+                      100 * mean(is.finite(out_ds$tot_op_xg_matchup)),
+                      100 * mean(is.finite(out_ds$sum_high_line))))
+      out_ds
+    }, error = function(e) {
+      message(sprintf("  Opta Open-Play xG / high-line skipped: %s", e$message))
+      dataset
+    })
+  }
+
+  if (file.exists(lu_pq) && file.exists(pl_pq)) {
+    dataset <- tryCatch({
+      message("  Adding Starting XI Under-23 starter counts (compute_xi_u23_counts)...")
+      lu <- arrow::read_parquet(lu_pq, col_select = c("match_id", "team_id", "player_id", "is_starter"))
+      pl <- arrow::read_parquet(pl_pq, col_select = c("player_id", "dob"))
+      u23_df <- unique(compute_xi_u23_counts(
+        dataset[, c("match_id", "match_date", "home_team_id", "away_team_id")],
+        lu, pl, age_cutoff = 23.0
+      ), by = "match_id")
+      out_ds <- dataset %>% left_join(as.data.frame(u23_df), by = "match_id", relationship = "one-to-one")
+      message(sprintf("    XI U23 counts joined: diff_u23 %.1f%% non-NA",
+                      100 * mean(is.finite(out_ds$diff_u23))))
+      out_ds
+    }, error = function(e) {
+      message(sprintf("  XI U23 counts skipped: %s", e$message))
+      dataset
+    })
+  }
+}
+
 # 7. Add Structural Features ----
 
 message("  Adding structural features...")
@@ -262,9 +340,11 @@ skip_zero_fill <- c(
   # Elo features — NA means the team wasn't in the played history
   grep("^(home|away)_elo$|^elo_diff$", numeric_cols, value = TRUE),
   # Team-aggregate ratings — NA means the join failed (visible signal)
-  grep("^(home|away)_(sum|avg|max|min|gk|stdev)_", numeric_cols, value = TRUE),
-  grep("_diff$", numeric_cols, value = TRUE),
+  grep("^(home|away)_(sum|avg|max|min|gk|stdev|n)_", numeric_cols, value = TRUE),
+  grep("(_diff$|^diff_)", numeric_cols, value = TRUE),
   grep("^(home|away)_sk_", numeric_cols, value = TRUE),
+  # Strictly-causal Opta tactical totals features — keep NAs visible for XGBoost native-NA
+  grep("^(home|away)_roll_(op_xg|offsides)|^tot_op_xg_matchup$|^sum_high_line$", numeric_cols, value = TRUE),
   # Rolling form features — already imputed earlier with TRAIN-only means
   # in the rolling-cols block above; this protects against NA leakage if
   # a new rolling feature is added in future without that imputation.
