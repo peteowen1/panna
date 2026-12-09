@@ -343,8 +343,16 @@ oos[, cc := unname(LG_CC[league])]
 
 eval_bf_deriv <- function(mtype, pos_pat, ycol, pcol, lbl) {
   sub_b <- bf_d[market_type == mtype & is.finite(closing_fair_p) & closing_ltp > 1.0 & status %in% c("WINNER", "LOSER")]
+  if (nrow(sub_b) == 0L) {
+    cat(sprintf("\n================ BETFAIR BIG-5 %s OPENING vs CLOSING (n=0 — no %s rows in cache, skipped) ================\n", lbl, mtype))
+    return(invisible(NULL))
+  }
   ok_m <- sub_b[, .(n = .N, nw = sum(status == "WINNER")), by = market_id][n == 2L & nw == 1L, market_id]
   sub_b <- sub_b[market_id %in% ok_m]
+  if (nrow(sub_b) == 0L) {
+    cat(sprintf("\n================ BETFAIR BIG-5 %s OPENING vs CLOSING (n=0 settled 2-way markets, skipped) ================\n", lbl))
+    return(invisible(NULL))
+  }
   sub_b[, is_pos := grepl(pos_pat, tolower(runner_name))]
   sub_b[, bf_date := as.Date(substr(as.character(market_time), 1L, 10L))]
   ev_sp <- tstrsplit(as.character(sub_b$event_name), " v ", fixed = TRUE)
