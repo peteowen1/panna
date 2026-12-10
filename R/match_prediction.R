@@ -64,6 +64,155 @@ augment_ratings_with_history <- function(ratings, current_sey,
   data.table::rbindlist(list(dt, most_recent), fill = TRUE, use.names = TRUE)
 }
 
+#' Supplement Played-Match Lineups for Matches Missing from Primary Cache
+#'
+#' When predictions steps 02 or 02b load played-match lineups from the RAPM
+#' cache (`data-raw/cache-opta/01_raw_data.rds`), that cache can lag behind
+#' `01_fixture_results.rds` (newer match dates promoted from
+#' `opta_fixtures.parquet`, or competitions outside the RAPM scope). Any played
+#' `match_id` absent from `lineups` (or missing either side's starters) drops
+#' out of `02_team_ratings.rds` and becomes `NA` across `home_sum_epr` /
+#' `away_sum_epr` / `home_sum_psr` / `home_sum_panna` in `04_match_dataset.rds`.
+#'
+#' This helper fills missing or single-sided played `match_id`s from
+#' `supplement_lineups` (either a data.frame/data.table or a file path to
+#' `opta_lineups.parquet`), keeping starters only, dropping feed-quirk used
+#' substitutes (`sub_on_minute > 0`), and deduplicating by
+#' `(match_id, team_id, player_id)`. Existing complete matches in `lineups`
+#' are left untouched so historical ratings remain bit-identical.
+#'
+#' @param lineups Data frame or data.table of existing played-match lineups
+#'   (may be NULL or 0-row).
+#' @param played_match_ids Character vector of played `match_id`s from step 01.
+#' @param supplement_lineups Either a data.frame/data.table of supplemental
+#'   lineups or a single file path to `opta_lineups.parquet`.
+#' @return A data.frame combining complete matches from `lineups` with
+#'   supplemented matches from `supplement_lineups`.
+#' @keywords internal
+supplement_played_lineups <- function(lineups, played_match_ids, supplement_lineups) {
+  played_ids <- unique(as.character(played_match_ids))
+  played_ids <- played_ids[!is.na(played_ids) & nzchar(played_ids)]
+  if (length(played_ids) == 0L) {
+    return(if (is.null(lineups)) data.frame() else as.data.frame(lineups))
+  }
+
+  has_base <- !is.null(lineups) && nrow(lineups) > 0L
+  complete_ids <- character(0)
+  if (has_base) {
+    base_dt <- data.table::as.data.table(lineups)
+    base_mid <- as.character(base_dt[["match_id"]])
+    is_st <- !is.na(base_dt[["is_starter"]]) & as.logical(base_dt[["is_starter"]])
+    in_played <- base_mid %in% played_ids & is_st
+    if (any(in_played)) {
+      tpos <- tolower(as.character(base_dt[["team_position"]][in_played]))
+      mids_st <- base_mid[in_played]
+      home_ids <- unique(mids_st[tpos == "home"])
+      away_ids <- unique(mids_st[tpos == "away"])
+      complete_ids <- intersect(home_ids, away_ids)
+    }
+  } else {
+    base_dt <- NULL
+  }
+
+  missing_ids <- setdiff(played_ids, complete_ids)
+  if (length(missing_ids) == 0L) {
+    return(if (is.null(lineups)) data.frame() else as.data.frame(lineups))
+  }
+
+  want_cols <- c(
+    "match_id", "match_date", "player_id", "player_name",
+    "team_id", "team_name", "team_position", "position",
+    "position_side", "formation_place", "shirt_number",
+    "is_starter", "minutes_played", "sub_on_minute",
+    "sub_off_minute", "competition", "season", "league"
+  )
+
+  supp_df <- NULL
+  if (is.character(supplement_lineups) && length(supplement_lineups) == 1L) {
+    if (!file.exists(supplement_lineups) || !requireNamespace("arrow", quietly = TRUE)) {
+      return(if (is.null(lineups)) data.frame() else as.data.frame(lineups))
+    }
+    schema_cols <- tryCatch(
+      arrow::open_dataset(supplement_lineups)$schema$names,
+      error = function(e) NULL
+    )
+    sel_cols <- if (!is.null(schema_cols)) intersect(want_cols, schema_cols) else NULL
+    supp_df <- if (!is.null(sel_cols) && length(sel_cols) > 0L) {
+      as.data.frame(arrow::read_parquet(supplement_lineups, col_select = sel_cols))
+    } else {
+      as.data.frame(arrow::read_parquet(supplement_lineups))
+    }
+  } else if (is.data.frame(supplement_lineups)) {
+    keep <- intersect(want_cols, names(supplement_lineups))
+    supp_df <- as.data.frame(supplement_lineups)[, keep, drop = FALSE]
+  } else {
+    return(if (is.null(lineups)) data.frame() else as.data.frame(lineups))
+  }
+
+  if (is.null(supp_df) || nrow(supp_df) == 0L || !"match_id" %in% names(supp_df)) {
+    return(if (is.null(lineups)) data.frame() else as.data.frame(lineups))
+  }
+
+  supp_dt <- data.table::as.data.table(supp_df)
+  supp_mid <- as.character(supp_dt[["match_id"]])
+  keep_row <- supp_mid %in% missing_ids
+  if ("is_starter" %in% names(supp_dt)) {
+    keep_row <- keep_row & !is.na(supp_dt[["is_starter"]]) & as.logical(supp_dt[["is_starter"]])
+  }
+  if ("sub_on_minute" %in% names(supp_dt)) {
+    som <- suppressWarnings(as.numeric(supp_dt[["sub_on_minute"]]))
+    keep_row <- keep_row & (is.na(som) | som <= 0)
+  }
+  supp_dt <- supp_dt[keep_row]
+  if (nrow(supp_dt) == 0L) {
+    return(if (is.null(lineups)) data.frame() else as.data.frame(lineups))
+  }
+
+  supp_dt[, match_id := as.character(supp_dt[["match_id"]])]
+  dedup_cols <- intersect(c("match_id", "team_id", "player_id"), names(supp_dt))
+  if (length(dedup_cols) < 3L) {
+    dedup_cols <- intersect(c("match_id", "team_position", "player_name"), names(supp_dt))
+  }
+  if (length(dedup_cols) >= 2L) {
+    supp_dt <- unique(supp_dt, by = dedup_cols)
+  }
+
+  if (!has_base) {
+    return(as.data.frame(supp_dt))
+  }
+
+  # Drop partial-only rows from base_dt for any match_id we are supplementing
+  supp_mids <- unique(supp_dt[["match_id"]])
+  base_dt <- data.table::copy(base_dt)
+  base_dt[, match_id := as.character(base_dt[["match_id"]])]
+  base_dt <- base_dt[!(base_dt[["match_id"]] %in% supp_mids)]
+
+  # Harmonize match_date storage class so rbindlist preserves base_dt's class
+  if ("match_date" %in% names(base_dt) && "match_date" %in% names(supp_dt)) {
+    if (inherits(base_dt[["match_date"]], "Date") && !inherits(supp_dt[["match_date"]], "Date")) {
+      supp_dt[, match_date := as.Date(substr(as.character(supp_dt[["match_date"]]), 1L, 10L))]
+    } else if (is.character(base_dt[["match_date"]]) && !is.character(supp_dt[["match_date"]])) {
+      supp_dt[, match_date := as.character(supp_dt[["match_date"]])]
+    }
+  }
+
+  # Align any other shared columns with character/factor/numeric class mismatch
+  shared_cols <- intersect(names(base_dt), names(supp_dt))
+  for (cc in shared_cols) {
+    if (cc == "match_date") next
+    if (is.character(base_dt[[cc]]) && !is.character(supp_dt[[cc]])) {
+      supp_dt[, (cc) := as.character(supp_dt[[cc]])]
+    } else if (is.logical(base_dt[[cc]]) && !is.logical(supp_dt[[cc]])) {
+      supp_dt[, (cc) := as.logical(supp_dt[[cc]])]
+    } else if (is.numeric(base_dt[[cc]]) && !is.numeric(supp_dt[[cc]])) {
+      supp_dt[, (cc) := suppressWarnings(as.numeric(supp_dt[[cc]]))]
+    }
+  }
+
+  combined <- data.table::rbindlist(list(base_dt, supp_dt), use.names = TRUE, fill = TRUE)
+  as.data.frame(combined)
+}
+
 #' Aggregate Player Ratings to Team Level
 #'
 #' For a given match, takes the starting XI from lineups and joins to seasonal

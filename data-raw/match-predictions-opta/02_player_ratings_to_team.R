@@ -284,6 +284,21 @@ if (file.exists(rapm_cache)) {
   lineups <- bind_rows(all_lineups)
 }
 
+# Supplement any played matches absent from the RAPM cache (e.g. matches
+# played after 01_raw_data.rds was last rebuilt, or competitions outside
+# the RAPM scope) from opta_lineups.parquet so they do not drop out of
+# 02_team_ratings.rds and become NA home_sum_epr / away_sum_epr in step 04.
+played_opta_lu_path <- file.path(opta_data_dir(), "opta_lineups.parquet")
+if (file.exists(played_opta_lu_path)) {
+  n_before_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
+  lineups <- supplement_played_lineups(lineups, played$match_id, played_opta_lu_path)
+  n_after_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
+  if (n_after_supp > n_before_supp) {
+    message(sprintf("  Supplemented played lineups from opta_lineups.parquet: +%d matches (%d -> %d / %d played)",
+                    n_after_supp - n_before_supp, n_before_supp, n_after_supp, nrow(played)))
+  }
+}
+
 message(sprintf("  Lineups: %d rows", nrow(lineups)))
 if (nrow(lineups) == 0) {
   stop("No lineups loaded. Cannot compute team-level ratings. Check data availability and error messages above.")
@@ -1050,6 +1065,14 @@ assert_step_output(
         wc <- d[league == WC2026_LEAGUE & season == WC2026_SEASON_LABEL]
         if (nrow(wc) == 0L) return(TRUE)
         mean(wc$home_sum_psr != 0, na.rm = TRUE) > 0.8
+      },
+    "latest season played matches covered (>80% of latest SEY played matches in team_ratings)" =
+      function(d) {
+        if (!exists("played") || nrow(played) == 0L) return(TRUE)
+        latest_p_sey <- max(played$season_end_year, na.rm = TRUE)
+        p_latest <- played[played$season_end_year == latest_p_sey, ]
+        if (nrow(p_latest) < 20L) return(TRUE)
+        mean(as.character(p_latest$match_id) %in% as.character(d$match_id)) > 0.8
       }
   )
 )

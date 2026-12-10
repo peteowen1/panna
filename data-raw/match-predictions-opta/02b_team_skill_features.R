@@ -100,6 +100,19 @@ if (file.exists(rapm_cache)) {
   }
 }
 
+# Supplement played matches absent from the RAPM cache (matches played after
+# 01_raw_data.rds was last built, or non-RAPM competitions) from opta_lineups.parquet
+played_opta_lu_path <- file.path(opta_data_dir(), "opta_lineups.parquet")
+if (file.exists(played_opta_lu_path)) {
+  n_before_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
+  lineups <- supplement_played_lineups(lineups, played$match_id, played_opta_lu_path)
+  n_after_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
+  if (n_after_supp > n_before_supp) {
+    message(sprintf("  Supplemented played lineups from opta_lineups.parquet: +%d matches (%d -> %d / %d played)",
+                    n_after_supp - n_before_supp, n_before_supp, n_after_supp, nrow(played)))
+  }
+}
+
 message(sprintf("  Played matches: %d", nrow(played)))
 message(sprintf("  Match stats rows: %d", nrow(match_stats)))
 
