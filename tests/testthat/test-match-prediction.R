@@ -529,3 +529,149 @@ test_that(".fit_xgb_model is reproducible on the grouped-fold path the pipeline 
   expect_identical(a$best_nrounds, b$best_nrounds)
   expect_equal(predict(a$model, xgboost::xgb.DMatrix(X)), predict(b$model, xgboost::xgb.DMatrix(X)))
 })
+
+
+# =============================================================================
+# Played-Match Lineup Supplementation Regression Tests (SEY 2027 NA EPR Fix)
+# =============================================================================
+
+test_that("supplement_played_lineups fills missing newer-season matches and preserves existing ones", {
+  make_xi <- function(mid, mdate, h_team, a_team, h_prefix, a_prefix) {
+    data.frame(
+      match_id = rep(mid, 4),
+      match_date = rep(mdate, 4),
+      player_id = c(paste0(h_prefix, 1:2), paste0(a_prefix, 1:2)),
+      player_name = c(paste0("Home ", 1:2), paste0("Away ", 1:2)),
+      team_id = c(h_team, h_team, a_team, a_team),
+      team_name = c("Home FC", "Home FC", "Away FC", "Away FC"),
+      team_position = c("home", "home", "away", "away"),
+      position = c("Goalkeeper", "Forward", "Goalkeeper", "Forward"),
+      is_starter = TRUE,
+      sub_on_minute = 0,
+      stringsAsFactors = FALSE
+    )
+  }
+
+  # Stale RAPM cache stops at Aug 2026 (m_aug only); m_sep is missing
+  rapm_lu <- make_xi("m_aug", "2026-08-22Z", "t1", "t2", "p_h_", "p_a_")
+  # opta_lineups has BOTH matches plus a used-sub quirk and a duplicate row on m_sep
+  opta_lu <- rbind(
+    make_xi("m_aug", "2026-08-22Z", "t1", "t2", "p_alt_h_", "p_alt_a_"),
+    make_xi("m_sep", "2026-09-19Z", "t1", "t2", "p_h_", "p_a_"),
+    # Duplicate starter row on m_sep (should be deduplicated)
+    data.frame(
+      match_id = "m_sep", match_date = "2026-09-19Z",
+      player_id = "p_h_1", player_name = "Home 1",
+      team_id = "t1", team_name = "Home FC",
+      team_position = "home", position = "Goalkeeper",
+      is_starter = TRUE, sub_on_minute = 0, stringsAsFactors = FALSE
+    ),
+    # Feed-quirk used substitute flagged as starter (sub_on_minute = 75 -> must be dropped)
+    data.frame(
+      match_id = "m_sep", match_date = "2026-09-19Z",
+      player_id = "p_sub_9", player_name = "Late Sub",
+      team_id = "t1", team_name = "Home FC",
+      team_position = "home", position = "Midfielder",
+      is_starter = TRUE, sub_on_minute = 75, stringsAsFactors = FALSE
+    ),
+    # Non-starter bench row (must be dropped)
+    data.frame(
+      match_id = "m_sep", match_date = "2026-09-19Z",
+      player_id = "p_bench_8", player_name = "Bench Player",
+      team_id = "t2", team_name = "Away FC",
+      team_position = "away", position = "Defender",
+      is_starter = FALSE, sub_on_minute = NA_real_, stringsAsFactors = FALSE
+    )
+  )
+
+  merged <- panna:::supplement_played_lineups(rapm_lu, c("m_aug", "m_sep"), opta_lu)
+
+  # Existing complete match m_aug is untouched (keeps original p_h_ / p_a_ IDs, not p_alt_)
+  aug_rows <- merged[merged$match_id == "m_aug", ]
+  expect_equal(nrow(aug_rows), 4L)
+  expect_true(all(grepl("^p_[ha]_", aug_rows$player_id)))
+
+  # Missing match m_sep is supplemented cleanly with 4 unique starters (no dup, no sub, no bench)
+  sep_rows <- merged[merged$match_id == "m_sep", ]
+  expect_equal(nrow(sep_rows), 4L)
+  expect_false("p_sub_9" %in% sep_rows$player_id)
+  expect_false("p_bench_8" %in% sep_rows$player_id)
+
+  # Downstream aggregate_lineup_ratings produces non-NA home_sum_epr for BOTH matches
+  ratings <- data.frame(
+    player_id = c("p_h_1", "p_h_2", "p_a_1", "p_a_2"),
+    player_name = c("Home 1", "Home 2", "Away 1", "Away 2"),
+    season_end_year = 2027L,
+    panna = c(0.10, 0.30, 0.05, 0.15),
+    offense = c(0.02, 0.25, 0.01, 0.12),
+    defense = c(0.08, 0.05, 0.04, 0.03),
+    spm = c(0.05, 0.20, 0.02, 0.10),
+    epr = c(0.12, 0.28, 0.04, 0.11),
+    epr_offensive = c(0.02, 0.22, 0.01, 0.09),
+    epr_defensive = c(0.10, 0.06, 0.03, 0.02),
+    stringsAsFactors = FALSE
+  )
+  tr <- aggregate_lineup_ratings(merged, ratings, season_end_year = 2027L)
+  expect_setequal(tr$match_id, c("m_aug", "m_sep"))
+  expect_true(all(is.finite(tr$home_sum_epr)))
+  expect_true(all(is.finite(tr$away_sum_epr)))
+  expect_equal(tr$home_sum_epr[tr$match_id == "m_sep"], 0.40, tolerance = 1e-8)
+})
+
+
+test_that("supplement_played_lineups reads parquet path and repairs single-sided matches", {
+  skip_if_not_installed("arrow")
+
+  # Partial base: m1 has only home side (missing away)
+  partial_base <- data.frame(
+    match_id = c("m1", "m1"),
+    match_date = as.Date("2026-09-12"),
+    player_id = c("h1", "h2"),
+    player_name = c("H1", "H2"),
+    team_id = c("th", "th"),
+    team_name = c("Home", "Home"),
+    team_position = c("home", "home"),
+    position = c("Goalkeeper", "Forward"),
+    is_starter = TRUE,
+    stringsAsFactors = FALSE
+  )
+
+  supp_full <- data.frame(
+    match_id = rep("m1", 4),
+    match_date = rep("2026-09-12Z", 4),
+    player_id = c("h1", "h2", "a1", "a2"),
+    player_name = c("H1", "H2", "A1", "A2"),
+    team_id = c("th", "th", "ta", "ta"),
+    team_name = c("Home", "Home", "Away", "Away"),
+    team_position = c("home", "home", "away", "away"),
+    position = c("Goalkeeper", "Forward", "Goalkeeper", "Forward"),
+    is_starter = TRUE,
+    sub_on_minute = 0,
+    team_kit_json = "ignored_large_blob",
+    stringsAsFactors = FALSE
+  )
+  pq_path <- tempfile(fileext = ".parquet")
+  on.exit(unlink(pq_path), add = TRUE)
+  arrow::write_parquet(supp_full, pq_path)
+
+  repaired <- panna:::supplement_played_lineups(partial_base, "m1", pq_path)
+  expect_equal(nrow(repaired), 4L)
+  expect_setequal(repaired$team_position, c("home", "away"))
+  expect_false("team_kit_json" %in% names(repaired))
+  expect_s3_class(repaired$match_date, "Date")
+
+  # Fast path: when all played matches are already complete, missing parquet path is never needed
+  same <- panna:::supplement_played_lineups(repaired, "m1", tempfile(fileext = ".parquet"))
+  expect_equal(nrow(same), 4L)
+})
+
+
+test_that("step 02 and 02b scripts supplement played lineups from opta_lineups.parquet", {
+  step02 <- file.path("..", "..", "data-raw", "match-predictions-opta", "02_player_ratings_to_team.R")
+  step02b <- file.path("..", "..", "data-raw", "match-predictions-opta", "02b_team_skill_features.R")
+  skip_if_not(file.exists(step02), "data-raw/ not present in installed tarball check")
+  src02 <- paste(readLines(step02, warn = FALSE), collapse = "\n")
+  src02b <- paste(readLines(step02b, warn = FALSE), collapse = "\n")
+  expect_true(grepl("supplement_played_lineups\\(", src02))
+  expect_true(grepl("supplement_played_lineups\\(", src02b))
+})
