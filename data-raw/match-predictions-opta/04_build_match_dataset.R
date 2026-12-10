@@ -33,6 +33,17 @@ message("\n=== Building Match Dataset ===\n")
 
 fixture_results <- readRDS(file.path(cache_dir, "01_fixture_results.rds"))
 team_ratings <- readRDS(file.path(cache_dir, "02_team_ratings.rds"))
+if (!identical(attr(team_ratings, "asof_ratings_version"), "r005_asof_epr_psr_prev_spm_career_panna")) {
+  stale_msg <- paste0(
+    "02_team_ratings.rds lacks the R005/R017 as-of provenance stamp ",
+    "(it may predate as-at EPR/PSR, previous-season SPM, and career_panna_asof overrides, ",
+    "which inject end-of-season rating leakage into played matches). Re-run step 02.")
+  if (exists("is_publish_run", mode = "function") &&
+      is_publish_run(if (exists("run_steps")) run_steps else NULL)) {
+    stop(stale_msg, call. = FALSE)
+  }
+  warning(stale_msg, call. = FALSE, immediate. = TRUE)
+}
 rolling_features <- readRDS(file.path(cache_dir, "03_rolling_features.rds"))
 
 # Load team skill features (optional, from 02b)
@@ -147,10 +158,11 @@ dataset <- tryCatch(
   }
 )
 
-# 6c. Add Strictly-Causal Opta Open-Play xG, High-Line & Starting XI U23 Counts ----
-# Validated strictly OOS inside 04_match_dataset expanding XGBoost (n = 18,200, 2022-2026):
-#   - Open-Play xG + High-Line (sum_high_line): O/U 2.5 OOS LL 0.67674 -> 0.67620 (dLL = -0.00054)
-#   - Starting XI U23 starters (home/away_n_u23, diff_u23): 1X2 Home Win OOS LL 0.60889 -> 0.60875 (dLL = -0.00014)
+# 6c. Add Opta Open-Play xG, High-Line & Starting XI U23 Counts ----
+# Exploratory feature additions evaluated on the 2022-2026 tuning sample
+# (deltas of -0.00054 O/U 2.5 LL and -0.00014 Home Win LL are within
+# season-to-season noise and are NOT validated on a frozen holdout;
+# compute_xi_u23_counts uses T-60m confirmed starters only).
 opta_data_dir <- if (exists("opta_dir") && dir.exists(opta_dir)) {
   opta_dir
 } else {

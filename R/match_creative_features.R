@@ -1,9 +1,8 @@
 #' Strictly-Causal Football Creative Match Features (Model v7)
 #'
-#' Computes four orthogonal, zero-leakage feature families proven in
-#' `eval_v7_football_creative.R` (EPL Pinnacle closing LL `0.95110 -> 0.95043`,
-#' OOS Pinnacle blend `w = 0.25`, capped `<= 8.0` Pinnacle ROI `+5.83%` at
-#' `>= 3pp` / `+8.16%` at `>= 5pp`):
+#' Computes four orthogonal, strictly-causal feature families for match
+#' prediction (see `docs/reviews/FOOTBALL-LEAK-AUDIT-2026-12-10.md` for clean
+#' as-of Pinnacle and Betfair benchmarks):
 #' \enumerate{
 #'   \item **Finishing-luck mean-reversion (`home_fin_luck`, `away_fin_luck`,
 #'     `fin_luck_diff`)**: strictly lagged per-team EWMA of `goals_for - xg_for`.
@@ -485,9 +484,9 @@ add_match_lookahead_features <- function(matches,
 #' then recomputes the corresponding `*_diff = home_* - away_*` columns.
 #' Confirmed T-60m lineups (`!is.na(...)`) are never overwritten.
 #'
-#' Proven on our Betfair Exchange Soccer Closing benchmark (`n = 985`):
-#' T-24h Lag-1 Predicted-XI + Cup Sandwich achieves `0.95856` log-loss vs
-#' Betfair closing `0.95867` (`cor = 0.9971`, Net ROI `+6.26` percent at `>= 3pp`).
+#' On the clean as-of Euro-10 1X2 benchmark (`n = 15,747`), T-24h Lag-1
+#' Predicted-XI trails Pinnacle Closing by `+0.01000` LL (vs `+0.00820` for
+#' T-60m Confirmed-XI) and Pinnacle Opening by `+0.00696` LL (`n = 15,732`).
 #'
 #' @param matches Data frame / `data.table` containing both played matches and
 #'   upcoming fixtures (`match_date`, `match_id`, `home_team`, `away_team`, and

@@ -23,8 +23,7 @@ and \code{diff_u23} (\code{home_n_u23 - away_n_u23}).
 }
 \description{
 Counts starting players strictly under \code{age_cutoff} years old (default \code{23.0})
-on each match date from lineup and player DOB tables. Validated strictly OOS
-on Euro-10 Pinnacle Closing 1X2 (\verb{n = 8,186}, HomeWin \code{z = -2.15}) and inside
-\code{panna}'s full 201-feature XGBoost expanding walk-forward (\verb{n = 18,200},
-\code{2022-2026}, 1X2 Home Win LL \code{0.60889 -> 0.60875}, \code{dLL = -0.00014}).
+on each match date from lineup and player DOB tables. Uses confirmed match-day
+starters (T-60m only). The 2022-2026 tuning-sample Home Win LL delta
+(\code{-0.00014}) is within noise and is not validated on a frozen holdout.
 }

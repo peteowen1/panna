@@ -326,15 +326,14 @@ bench_2w <- function(dt, label, ycol, pcol, ov_c, un_c, comm = 0.0) {
               label, nrow(g), mean(lm), mean(lb), mean(lm - lb), p_ll, alpha, r3$n, r3$roi, r3$u, r3$p, r5$n, r5$roi, r5$p))
 }
 
-cat("\n================ FOOTBALL O/U 2.5 v2 HYBRID vs BOOKMAKERS & BETFAIR (2022-2027) ================\n")
+# TIMING INTEGRITY: p_hyb uses match-day T-60m confirmed starting-XI features,
+# so it is strictly compared ONLY against CLOSING lines (never against Opening
+# odds, which would introduce lineup-release lookahead). Use a T-24h Lag-1
+# Predicted-XI arm for honest Opening-line benchmarks.
+cat("\n================ FOOTBALL O/U 2.5 v2 HYBRID (T-60m Confirmed-XI) vs CLOSING MARKETS (2022-2027) ================\n")
 bench_2w(jf, "Pinnacle Closing (PC>2.5)",   "over25", "p_hyb", "ps_c_ov", "ps_c_un", 0.0)
-bench_2w(jf, "Pinnacle Opening (P>2.5)",    "over25", "p_hyb", "ps_o_ov", "ps_o_un", 0.0)
 bench_2w(jf, "Betfair Closing (BFEC, 2%)",  "over25", "p_hyb", "bfe_c_ov", "bfe_c_un", 0.02)
-bench_2w(jf, "Bet365 Opening (B365>2.5)",   "over25", "p_hyb", "b365_o_ov", "b365_o_un", 0.0)
 bench_2w(jf, "Bet365 Closing (B365C>2.5)",  "over25", "p_hyb", "b365_c_ov", "b365_c_un", 0.0)
-bench_2w(jf[league == "SCO"], "Scotland SCO (BF Close, 2%)", "over25", "p_hyb", "bfe_c_ov", "bfe_c_un", 0.02)
-bench_2w(jf[league == "TUR"], "Turkey TUR (PS Open)",        "over25", "p_hyb", "ps_o_ov", "ps_o_un", 0.0)
-bench_2w(jf[league == "ENG2"],"Champ ENG2 (B365 Open)",      "over25", "p_hyb", "b365_o_ov", "b365_o_un", 0.0)
 
 # Betfair Big-5 O/U 2.5 AND BTTS (Open vs Close)!
 bf_d <- as.data.table(read_parquet("C:/dev/local_odds_cache/betfair/betfair_soccer_big5_derivs_closing.parquet"))
@@ -370,9 +369,9 @@ eval_bf_deriv <- function(mtype, pos_pat, ycol, pcol, lbl) {
   cb <- cb[get(ycol) == bf_y]
   cb[, sim := 0.5 * (mapply(sim_n, nh, bh) + mapply(sim_n, na, ba))]
   jb <- unique(unique(cb[sim >= 0.60][order(-sim)], by = "match_id"), by = "market_id")
-  cat(sprintf("\n================ BETFAIR BIG-5 %s OPENING vs CLOSING (n=%d) ================\n", lbl, nrow(jb)))
+  cat(sprintf("\n================ BETFAIR BIG-5 %s CLOSING (T-60m Confirmed-XI, n=%d) ================\n", lbl, nrow(jb)))
   bench_2w(jb, paste(lbl, "BF CLOSE (2%)"), ycol, pcol, "bf_ov", "bf_un", 0.02)
-  bench_2w(jb, paste(lbl, "BF OPEN  (2%)"), ycol, pcol, "op_ov", "op_un", 0.02)
+  # NOTE: Do NOT score T-60m Confirmed-XI against BF OPEN (lineup-release lookahead).
 }
 eval_bf_deriv("OVER_UNDER_25", "over", "over25", "p_hyb", "O/U 2.5 v2")
 eval_bf_deriv("BOTH_TEAMS_TO_SCORE", "yes", "btts", "p_hyb_bt", "BTTS v2")

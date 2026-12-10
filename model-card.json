@@ -1,16 +1,18 @@
 {
   "verse": "panna",
   "domain": "Football",
-  "champion_version": "v7 Regularised Mirrored XGBoost (native NA, Creative + Stakes + Cup Sandwich + FPL Bridge + sportweather)",
+  "champion_version": "v7 Regularised Mirrored XGBoost (strictly as-of ratings, native NA, Creative + Stakes + Cup Sandwich + FPL Bridge + sportweather)",
   "market_free": true,
-  "primary_metric": "Pinnacle 10-Euro T-60m LL 0.96167 (+6.04% ROI) / T-24h 0.97013 (+2.33% ROI); BF n=985 T-60m 0.95727 vs 0.95867 (+13.24% Net ROI)",
-  "market_benchmark": "Pinnacle 10-Euro Closing (n=15,747) & Betfair Exchange Closing (n=985)",
-  "last_validated_date": "2026-12-04",
-  "frozen_holdout": null,
+  "primary_metric": "Clean as-of Pinnacle Euro-10 Close 1X2 (n=15,747, 2021-26): T-60m 0.97237 vs 0.96418 (dLL +0.00820, 95% CI [+0.00594, +0.01045], >=3pp ROI -1.21%); T-24h Pred-XI 0.97417 vs Close (+0.01000) and 0.97423 vs Pinnacle Open 0.96727 (+0.00696, n=15,732); Betfair Close 1X2 (n=1,354): T-60m 0.97729 vs 0.96926 (+0.00803) / T-24h 0.97702 (+0.00776). Market better across 1X2, AH, O/U 2.5, and BTTS Close; BTTS T-24h within noise of Betfair Open (+0.00085, n=5,664).",
+  "market_benchmark": "Pinnacle Euro-10 Closing/Opening (n=15,747 1X2; n=15,652 O/U 2.5; n=15,716 AH) & Betfair Exchange Closing/Opening (n=1,354 1X2; n=2,009 Big-5 O/U 2.5; n=5,656 Euro-10 BTTS)",
+  "last_validated_date": "2026-12-10",
+  "frozen_holdout": "2026-27 season",
   "experiment_log": "../docs/research-experiments-log.md",
   "known_weaknesses": [
-    "Sharpest liquidity leagues ENG (+0.0165..+0.0248) & ITA (+0.0135..+0.0177)",
-    "Promoted clubs (+0.0081; needs Transfermarkt squad value & net spend prior)",
-    "T-24h pre-cup rotation (next_cup4_diff residual t=+3.07)"
+    "Market better on Pinnacle Closing 1X2 across all 10 leagues (+0.00330 ESP to +0.01256 ENG) and all 5 seasons (+0.00620 to +0.01112)",
+    "Late-season run-in (Mar-Jun) gap (+0.01239 LL vs +0.00681 Early / +0.00638 Mid)",
+    "Promoted and cold-start clubs without Transfermarkt squad prior wired into main XGBoost",
+    "O/U 2.5 (+0.00689 vs PS Close, +0.01245 vs BF Big-5 Close) and AH (+0.01189 vs PS Close) trail closing lines",
+    "Weather betas, Open-Play xG, high-line offsides, and U23 starter counts have within-noise 2022-26 tuning deltas (unvalidated on frozen 2026-27 holdout)"
   ]
 }

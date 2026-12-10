@@ -1056,5 +1056,8 @@ assert_step_output(
 
 # 8. Save ----
 
+# Provenance stamp verified by step 04 so a pre-R005/R017 cache (with
+# end-of-season EPR/PSR/SPM/xRAPM leakage) cannot silently feed step 04.
+attr(team_ratings, "asof_ratings_version") <- "r005_asof_epr_psr_prev_spm_career_panna"
 saveRDS(team_ratings, output_path)
 message(sprintf("Saved to: %s", output_path))
