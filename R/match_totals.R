@@ -53,7 +53,7 @@ build_symmetric_totals_features <- function(df,
     dt[["tot_xg_matchup"]] <- 0.5 * (h_att + a_def) + 0.5 * (a_att + h_def)
     dt[["tot_xg_prod"]] <- sqrt(pmax(0, h_att * a_def)) + sqrt(pmax(0, a_att * h_def))
   }
-  # Open-Play xG matchup (strips noisy set-piece/penalty variance; -0.00222 OOS LL on Euro-10, n=7,243)
+  # Open-Play xG matchup (strips set-piece/penalty variance; exploratory tuning-sample feature)
   if (all(c("home_roll_op_xg_for", "away_roll_op_xg_for", "home_roll_op_xg_ag", "away_roll_op_xg_ag") %in% names(dt))) {
     h_op_att <- suppressWarnings(as.numeric(dt[["home_roll_op_xg_for"]]))
     a_op_att <- suppressWarnings(as.numeric(dt[["away_roll_op_xg_for"]]))
@@ -61,7 +61,7 @@ build_symmetric_totals_features <- function(df,
     a_op_def <- suppressWarnings(as.numeric(dt[["away_roll_op_xg_ag"]]))
     dt[["tot_op_xg_matchup"]] <- 0.5 * (h_op_att + a_op_def) + 0.5 * (a_op_att + h_op_def)
   }
-  # Defensive high-line intensity alias (offsides provoked per match; z=+2.17 vs Pinnacle Close, z=+2.50 Open, n=8,101)
+  # Defensive high-line intensity alias (offsides provoked per match; exploratory tuning-sample feature)
   if ("sum_roll_offsides_provoked" %in% names(dt)) {
     dt[["sum_high_line"]] <- dt[["sum_roll_offsides_provoked"]]
   }
@@ -70,14 +70,11 @@ build_symmetric_totals_features <- function(df,
 
 #' Compute Strictly-Causal Rolling Open-Play xG & High-Line Tactical Features
 #'
-#' Computes lagged (`shift(1)` — strictly zero future leakage) rolling team
-#' Open-Play xG (`roll_op_xg_for`, `roll_op_xg_ag`) and defensive high-line
-#' intensity (`roll_offsides_provoked`) per match from team-match Opta
-#' aggregates. Empirically validated strictly OOS across Euro-10 Pinnacle
-#' O/U 2.5 (`n = 8,101`, 2021–2026): Open-Play xG cuts standalone OOS LogLoss
-#' by `-0.00222` (`p = 0.045` vs Opening) and `sum_high_line` adds orthogonal
-#' alpha directly on top of Pinnacle Closing (`z = +2.17`, `p = 0.030`) and
-#' Opening (`z = +2.50`, `p = 0.012`).
+#' Computes lagged (`shift(1)`, zero future leakage) rolling team Open-Play xG
+#' (`roll_op_xg_for`, `roll_op_xg_ag`) and defensive high-line intensity
+#' (`roll_offsides_provoked`) per match from team-match Opta aggregates.
+#' Tuning-sample deltas on 2022-2026 Euro-10 totals are small (within seasonal
+#' noise; not validated on a frozen holdout).
 #'
 #' @param fixtures Data frame with `match_id`, `match_date`, `home_team_id`,
 #'   `away_team_id`.
@@ -157,10 +154,9 @@ compute_opta_totals_tactics <- function(fixtures,
 #' Compute Starting XI Under-23 Starter Counts (`home_n_u23`, `away_n_u23`, `diff_u23`)
 #'
 #' Counts starting players strictly under `age_cutoff` years old (default `23.0`)
-#' on each match date from lineup and player DOB tables. Validated strictly OOS
-#' on Euro-10 Pinnacle Closing 1X2 (`n = 8,186`, HomeWin `z = -2.15`) and inside
-#' `panna`'s full 201-feature XGBoost expanding walk-forward (`n = 18,200`,
-#' `2022-2026`, 1X2 Home Win LL `0.60889 -> 0.60875`, `dLL = -0.00014`).
+#' on each match date from lineup and player DOB tables. Uses confirmed match-day
+#' starters (T-60m only). The 2022-2026 tuning-sample Home Win LL delta
+#' (`-0.00014`) is within noise and is not validated on a frozen holdout.
 #'
 #' @param fixtures Data frame with `match_id`, `match_date`, `home_team_id`,
 #'   `away_team_id`.
@@ -291,19 +287,19 @@ compute_lineup_striker_gk_deltas <- function(confirmed_xi,
 #'   (default `0.02`).
 #' @param rho Dixon-Coles low-score dependence parameter (default `-0.10`).
 #' @param wind_beta,wet_beta,heat_beta Log-goal-rate shifts per unit weather
-#'   index. Empirically calibrated on `n = 2,812` Euro-10 Pinnacle O/U 2.5
-#'   matches joined to Open-Meteo Archive stadium weather (`2021-2026`): heavy
-#'   wind (`> 25 km/h`) beats Pinnacle Close (`z = -2.16`, `dLL = -0.000835`)
-#'   and Open (`z = -2.17`), whereas rain (`z = -0.07`) and heat (`z = +0.84`)
-#'   have zero negative suppression on modern drained European turf (defaults
-#'   `-0.08`, `0.0`, `0.0`).
+#'   index. Exploratory tuning-sample fits on `n = 2,812` Euro-10 matches
+#'   joined to observed Open-Meteo Archive stadium weather (`2021-2026`; live
+#'   serving uses forecast weather): wind (`z = -2.16`, `dLL = -0.000835`,
+#'   uncorrected across 3 weather tests and within noise), rain (`z = -0.07`),
+#'   and heat (`z = +0.84`). Defaults (`-0.08`, `0.0`, `0.0`) are not
+#'   validated on a frozen holdout.
 #' @param striker_beta Log-goal-rate shift to own team per unit `striker_delta`
 #'   (default `0.12`).
 #' @param gk_beta Log-goal-rate shift to opponent per unit `gk_delta`
 #'   (default `-0.10`).
 #' @param high_line_sum Optional combined rolling offsides provoked per match
 #'   (`home_roll_offsides_provoked + away_roll_offsides_provoked`; `NA` disables).
-#'   Empirically lifts O/U 2.5 beyond Pinnacle Close (`z = +2.17`) & Open (`z = +2.50`).
+#'   Exploratory tuning-sample feature (not validated on a frozen holdout).
 #' @param high_line_ref League baseline for `high_line_sum` (default `3.6`).
 #' @param high_line_beta Symmetric log-goal-rate shift per unit excess
 #'   `high_line_sum - high_line_ref` (default `0.015`, capped to `[-0.08, +0.08]`).

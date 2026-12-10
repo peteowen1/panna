@@ -41,10 +41,9 @@ ready to join onto \code{matches}, or \code{matches} augmented with those column
 when \code{join = TRUE} (default).
 }
 \description{
-Computes four orthogonal, zero-leakage feature families proven in
-\code{eval_v7_football_creative.R} (EPL Pinnacle closing LL \code{0.95110 -> 0.95043},
-OOS Pinnacle blend \code{w = 0.25}, capped \verb{<= 8.0} Pinnacle ROI \verb{+5.83\%} at
-\verb{>= 3pp} / \verb{+8.16\%} at \verb{>= 5pp}):
+Computes four orthogonal, strictly-causal feature families for match
+prediction (see \code{docs/reviews/FOOTBALL-LEAK-AUDIT-2026-12-10.md} for clean
+as-of Pinnacle and Betfair benchmarks):
 \enumerate{
 \item \strong{Finishing-luck mean-reversion (\code{home_fin_luck}, \code{away_fin_luck},
 \code{fin_luck_diff})}: strictly lagged per-team EWMA of \code{goals_for - xg_for}.

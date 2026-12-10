@@ -30,12 +30,9 @@ A \code{data.table} keyed by \code{match_id} with \code{home_roll_op_xg_for},
 \code{sum_high_line}.
 }
 \description{
-Computes lagged (\code{shift(1)} — strictly zero future leakage) rolling team
-Open-Play xG (\code{roll_op_xg_for}, \code{roll_op_xg_ag}) and defensive high-line
-intensity (\code{roll_offsides_provoked}) per match from team-match Opta
-aggregates. Empirically validated strictly OOS across Euro-10 Pinnacle
-O/U 2.5 (\verb{n = 8,101}, 2021–2026): Open-Play xG cuts standalone OOS LogLoss
-by \code{-0.00222} (\code{p = 0.045} vs Opening) and \code{sum_high_line} adds orthogonal
-alpha directly on top of Pinnacle Closing (\code{z = +2.17}, \code{p = 0.030}) and
-Opening (\code{z = +2.50}, \code{p = 0.012}).
+Computes lagged (\code{shift(1)}, zero future leakage) rolling team Open-Play xG
+(\code{roll_op_xg_for}, \code{roll_op_xg_ag}) and defensive high-line intensity
+(\code{roll_offsides_provoked}) per match from team-match Opta aggregates.
+Tuning-sample deltas on 2022-2026 Euro-10 totals are small (within seasonal
+noise; not validated on a frozen holdout).
 }

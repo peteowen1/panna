@@ -1007,7 +1007,8 @@ eval_roi_ladder <- function(y, pm, p_mkt, od_yes, od_no, comm = 0.02, max_odds =
   out
 }
 
-run_market_panel <- function(dt, title, ok_col, p_mkt_col, od_yes_col, od_no_col, ov_col) {
+run_market_panel <- function(dt, title, ok_col, p_mkt_col, od_yes_col, od_no_col, ov_col,
+                             t24_only = FALSE) {
   g <- dt[get(ok_col) == TRUE & is.finite(get(p_mkt_col)) &
           is.finite(get(od_yes_col)) & is.finite(get(od_no_col)) &
           get(od_yes_col) > 1.01 & get(od_no_col) > 1.01]
@@ -1021,24 +1022,36 @@ run_market_panel <- function(dt, title, ok_col, p_mkt_col, od_yes_col, od_no_col
   cat(sprintf("  Market Reference (%s): LL=%.5f | mean_p=%.4f | actual_BTTS=%.4f\n",
               title, mean(lmkt), mean(pmkt), mean(y)))
 
-  arms <- list(
-    c("panna_btts_v2 (Hybrid)",  "p_v2_hyb"),
-    c("  v2_pois_dc (rho=-0.10)","p_v2_pois_dc"),
-    c("  v2_pois (rho=0.00)",    "p_v2_pois_0"),
-    c("  v2_pois_rho (OOS rho)", "p_v2_pois_rho"),
-    c("  v2_pois_cal (OOS NBDC)","p_v2_pois_cal"),
-    c("  v2_sym_xgb",            "p_v2_bin"),
-    c("  v2_lin_xi",             "p_v2_lin"),
-    c("v2_hyb + OOS NB-DC",      "p_v2_hyb_cal"),
-    c("panna_v7_rdc_dc",         "p_rdc_dc"),
-    c("kalman_dc (Jensen-MM)",   "p_kal_dc_mm"),
-    c("kalman_cal (OOS NB-DC)",  "p_kal_cal"),
-    c("v8_pois_dc (rho=-0.10)",  "p_v8_pois_dc"),
-    c("panna_btts_v8_kalman",    "p_v8_hyb_dc"),
-    c("v8_hyb + OOS NB-DC",      "p_v8_hyb_cal"),
-    c("v8_predxi (T-24h Lag1)",  "p_predxi_hyb"),
-    c("v8_t24 (T-24h No-XI)",    "p_t24_hyb")
-  )
+  # Timing integrity: Opening panels restrict to strictly T-24h pre-lineup arms
+  # (never score T-60m Confirmed-XI against Opening odds, which is lookahead).
+  arms <- if (isTRUE(t24_only)) {
+    list(
+      c("v8_predxi (T-24h Lag1)",  "p_predxi_hyb"),
+      c("v8_t24 (T-24h No-XI)",    "p_t24_hyb"),
+      c("panna_v7_rdc_dc (T-24h)", "p_rdc_dc"),
+      c("kalman_dc (Jensen-MM)",   "p_kal_dc_mm"),
+      c("kalman_cal (OOS NB-DC)",  "p_kal_cal")
+    )
+  } else {
+    list(
+      c("panna_btts_v2 (Hybrid)",  "p_v2_hyb"),
+      c("  v2_pois_dc (rho=-0.10)","p_v2_pois_dc"),
+      c("  v2_pois (rho=0.00)",    "p_v2_pois_0"),
+      c("  v2_pois_rho (OOS rho)", "p_v2_pois_rho"),
+      c("  v2_pois_cal (OOS NBDC)","p_v2_pois_cal"),
+      c("  v2_sym_xgb",            "p_v2_bin"),
+      c("  v2_lin_xi",             "p_v2_lin"),
+      c("v2_hyb + OOS NB-DC",      "p_v2_hyb_cal"),
+      c("panna_v7_rdc_dc",         "p_rdc_dc"),
+      c("kalman_dc (Jensen-MM)",   "p_kal_dc_mm"),
+      c("kalman_cal (OOS NB-DC)",  "p_kal_cal"),
+      c("v8_pois_dc (rho=-0.10)",  "p_v8_pois_dc"),
+      c("panna_btts_v8_kalman",    "p_v8_hyb_dc"),
+      c("v8_hyb + OOS NB-DC",      "p_v8_hyb_cal"),
+      c("v8_predxi (T-24h Lag1)",  "p_predxi_hyb"),
+      c("v8_t24 (T-24h No-XI)",    "p_t24_hyb")
+    )
+  }
 
   cat(sprintf("  %-24s | %5s | %7s | %7s | %8s | %6s | %6s | %7s | %5s | %17s | %17s | %17s\n",
               "Model", "n", "ModLL", "MktLL", "dLL", "t_p", "bt_p", "50/50LL", "a*",
@@ -1068,13 +1081,22 @@ run_market_panel <- function(dt, title, ok_col, p_mkt_col, od_yes_col, od_no_col
 
   # Detailed ROI table (units + p-val + QK multiple) for top headline models
   cat("\n  --- Detailed Net-2%-Commission ROI (odds <= 8.0) for Headline Arms ---\n")
-  for (a in list(
-    c("panna_btts_v2 (Hybrid)", "p_v2_hyb"),
-    c("panna_btts_v8_kalman",   "p_v8_hyb_dc"),
-    c("v8_predxi (T-24h Lag1)", "p_predxi_hyb"),
-    c("v8_t24 (T-24h No-XI)",   "p_t24_hyb"),
-    c("kalman_dc (Jensen-MM)",  "p_kal_dc_mm")
-  )) {
+  hl_arms <- if (isTRUE(t24_only)) {
+    list(
+      c("v8_predxi (T-24h Lag1)", "p_predxi_hyb"),
+      c("v8_t24 (T-24h No-XI)",   "p_t24_hyb"),
+      c("kalman_dc (Jensen-MM)",  "p_kal_dc_mm")
+    )
+  } else {
+    list(
+      c("panna_btts_v2 (Hybrid)", "p_v2_hyb"),
+      c("panna_btts_v8_kalman",   "p_v8_hyb_dc"),
+      c("v8_predxi (T-24h Lag1)", "p_predxi_hyb"),
+      c("v8_t24 (T-24h No-XI)",   "p_t24_hyb"),
+      c("kalman_dc (Jensen-MM)",  "p_kal_dc_mm")
+    )
+  }
+  for (a in hl_arms) {
     ok <- is.finite(g[[a[2]]])
     if (sum(ok) < 30L) next
     roi <- eval_roi_ladder(y[ok], g[[a[2]]][ok], pmkt[ok], g[[od_yes_col]][ok], g[[od_no_col]][ok], comm = 0.02, max_odds = 8.0)
@@ -1123,11 +1145,14 @@ run_market_panel <- function(dt, title, ok_col, p_mkt_col, od_yes_col, od_no_col
 }
 
 g_close <- run_market_panel(good, "BETFAIR BTTS CLOSING (0.98<=ov<=1.10)",
-                            "closing_bal_ok", "closing_fair_p_yes", "closing_ltp_yes", "closing_ltp_no", "closing_ov")
-g_opraw <- run_market_panel(good, "BETFAIR BTTS OPENING RAW-FIRST-LTP (0.98<=ov<=1.10)",
-                            "open_raw_bal_ok", "open_fair_p_yes", "open_ltp_yes", "open_ltp_no", "open_ov")
-g_opbal <- run_market_panel(good, "BETFAIR BTTS OPENING FIRST-BALANCED (0.98<=ov<=1.10)",
-                            "open_bal_ok", "open_bal_fair_p_yes", "open_bal_ltp_yes", "open_bal_ltp_no", "open_bal_ov")
+                            "closing_bal_ok", "closing_fair_p_yes", "closing_ltp_yes", "closing_ltp_no", "closing_ov",
+                            t24_only = FALSE)
+g_opraw <- run_market_panel(good, "BETFAIR BTTS OPENING RAW-FIRST-LTP (T-24h ONLY, 0.98<=ov<=1.10)",
+                            "open_raw_bal_ok", "open_fair_p_yes", "open_ltp_yes", "open_ltp_no", "open_ov",
+                            t24_only = TRUE)
+g_opbal <- run_market_panel(good, "BETFAIR BTTS OPENING FIRST-BALANCED (T-24h ONLY, 0.98<=ov<=1.10)",
+                            "open_bal_ok", "open_bal_fair_p_yes", "open_bal_ltp_yes", "open_bal_ltp_no", "open_bal_ov",
+                            t24_only = TRUE)
 
 # ------------------------------------------------------------------------------
 # 4. Same-Sample Closing vs Opening Move & Calibration / Epistemic Uncertainty Audit

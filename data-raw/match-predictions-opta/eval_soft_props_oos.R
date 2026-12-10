@@ -1,12 +1,17 @@
 # ==============================================================================
 # eval_soft_props_oos.R
-# Strictly Out-of-Sample Calibration & Distributional Benchmark for Football
-# Soft Prop Markets:
+# INTERNAL CALIBRATION CHECK (Rolling-10 Baseline, NOT a Market Benchmark) for
+# Football Soft Prop Markets:
 #   1. Match Total Corners (HC + AC)         -> lines O/U 8.5, 9.5, 10.5, 11.5
 #   2. Match Total Cards (HY + AY + HR + AR) -> lines O/U 2.5, 3.5, 4.5, 5.5
 #      (with strictly-causal Referee EB from R/referee_officiating.R!)
 #   3. Team Shots (HS, AS)                   -> lines O/U 9.5, 11.5, 13.5, 15.5
 #   4. Team Shots on Target (HST, AST)       -> lines O/U 2.5, 3.5, 4.5, 5.5
+#
+# IMPORTANT: NO bookmaker or exchange prop odds are archived locally or scored
+# by this script. Every comparison is strictly an internal Rolling-10
+# calibration/distributional check (NOT a market benchmark and NOT proof of
+# betting edge).
 #
 # Data: C:/dev/local_odds_cache/football-data/2021-22..2026-27/*.csv
 #       (10 European leagues: ENG, ENG2, ESP, GER, ITA, FRA, NED, POR, SCO, TUR)
@@ -14,10 +19,7 @@
 #   - All Kalman states, rolling baselines, league priors, and Referee EB
 #     profiles use strictly earlier match dates (< match_date).
 #   - Expanding season-by-season walk-forward GLM & Negative-Binomial
-#     dispersion estimation across OOS 2023-24..2026-27 (and 2023-24..2025-26).
-#   - Note: Betfair BTTS / corner / card / shot prop odds are not archived
-#     locally yet; this benchmark validates distributional accuracy &
-#     calibration readiness for live Sportsbet / PointsBet prop pricing.
+#     dispersion estimation across 2023-24..2026-27 (and 2023-24..2025-26).
 # ==============================================================================
 
 suppressPackageStartupMessages({
@@ -29,7 +31,7 @@ pkg_root <- if (file.exists("DESCRIPTION")) "." else "C:/dev/pannaverse/panna"
 devtools::load_all(pkg_root, quiet = TRUE)
 odds_root <- "C:/dev/local_odds_cache/football-data"
 
-message("=== Football Soft Prop Markets OOS Calibration Benchmark (Corners, Cards+RefEB, Shots, SoT) ===")
+message("=== Football Soft Prop Markets Internal Calibration Check vs Rolling-10 (NOT a Market Benchmark) ===")
 
 # ------------------------------------------------------------------------------
 # 1. Load all 60 football-data CSVs (10 Euro leagues, 2021-22..2026-27) ----
@@ -631,8 +633,9 @@ lg_sum <- merge(lg_sum,
 )
 print(lg_sum[order(-n_matches)])
 
-cat("\n[Data Availability Note] Betfair BTTS / Corners / Cards / Shots prop odds are NOT archived in\n")
-cat("  C:/dev/local_odds_cache/betfair/ (only MATCH_ODDS, ASIAN_HANDICAP, OVER_UNDER_25 are cached).\n")
-cat("  The calibrated Negative-Binomial + Adaptive Kalman + Referee-EB pricers above are verified\n")
-cat("  strictly OOS and ready to price live Sportsbet / PointsBet prop lines.\n")
+cat("\n[Internal Calibration Check Only - NOT a Market Benchmark]\n")
+cat("  Corner / Card / Shot / SoT bookmaker or Betfair odds are NOT archived in\n")
+cat("  C:/dev/local_odds_cache/betfair/ (only MATCH_ODDS, ASIAN_HANDICAP, OVER_UNDER_25, BTTS).\n")
+cat("  All comparisons above are strictly vs an internal Rolling-10 baseline to check\n")
+cat("  distributional calibration; market competitiveness is NOT established.\n")
 message(sprintf("\nCompleted eval_soft_props_oos.R in %.1fs", proc.time()[[3]] - t0))

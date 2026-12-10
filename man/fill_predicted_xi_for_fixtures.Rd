@@ -33,7 +33,7 @@ then recomputes the corresponding \verb{*_diff = home_* - away_*} columns.
 Confirmed T-60m lineups (\code{!is.na(...)}) are never overwritten.
 }
 \details{
-Proven on our Betfair Exchange Soccer Closing benchmark (\code{n = 985}):
-T-24h Lag-1 Predicted-XI + Cup Sandwich achieves \code{0.95856} log-loss vs
-Betfair closing \code{0.95867} (\code{cor = 0.9971}, Net ROI \code{+6.26} percent at \verb{>= 3pp}).
+On the clean as-of Euro-10 1X2 benchmark (\code{n = 15,747}), T-24h Lag-1
+Predicted-XI trails Pinnacle Closing by \code{+0.01000} LL (vs \code{+0.00820} for
+T-60m Confirmed-XI) and Pinnacle Opening by \code{+0.00696} LL (\code{n = 15,732}).
 }

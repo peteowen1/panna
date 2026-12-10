@@ -50,12 +50,12 @@ defensive rating deltas (positive = stronger keeper, suppressing opponent goals)
 \item{rho}{Dixon-Coles low-score dependence parameter (default \code{-0.10}).}
 
 \item{wind_beta, wet_beta, heat_beta}{Log-goal-rate shifts per unit weather
-index. Empirically calibrated on \verb{n = 2,812} Euro-10 Pinnacle O/U 2.5
-matches joined to Open-Meteo Archive stadium weather (\code{2021-2026}): heavy
-wind (\verb{> 25 km/h}) beats Pinnacle Close (\code{z = -2.16}, \code{dLL = -0.000835})
-and Open (\code{z = -2.17}), whereas rain (\code{z = -0.07}) and heat (\code{z = +0.84})
-have zero negative suppression on modern drained European turf (defaults
-\code{-0.08}, \code{0.0}, \code{0.0}).}
+index. Exploratory tuning-sample fits on \verb{n = 2,812} Euro-10 matches
+joined to observed Open-Meteo Archive stadium weather (\code{2021-2026}; live
+serving uses forecast weather): wind (\code{z = -2.16}, \code{dLL = -0.000835},
+uncorrected across 3 weather tests and within noise), rain (\code{z = -0.07}),
+and heat (\code{z = +0.84}). Defaults (\code{-0.08}, \code{0.0}, \code{0.0}) are not
+validated on a frozen holdout.}
 
 \item{striker_beta}{Log-goal-rate shift to own team per unit \code{striker_delta}
 (default \code{0.12}).}
@@ -65,7 +65,7 @@ have zero negative suppression on modern drained European turf (defaults
 
 \item{high_line_sum}{Optional combined rolling offsides provoked per match
 (\code{home_roll_offsides_provoked + away_roll_offsides_provoked}; \code{NA} disables).
-Empirically lifts O/U 2.5 beyond Pinnacle Close (\code{z = +2.17}) & Open (\code{z = +2.50}).}
+Exploratory tuning-sample feature (not validated on a frozen holdout).}
 
 \item{high_line_ref}{League baseline for \code{high_line_sum} (default \code{3.6}).}
 
