@@ -271,8 +271,12 @@ if (length(missing_required) > 0) {
                paste(missing_required, collapse = ", ")))
 }
 
-# Optional columns — include if available.
+# Optional columns - include if available.
 optional_cols <- c("season", "pred_home_goals", "pred_away_goals", "predicted_result",
+                   # v7 Dixon-Coles derivative probabilities & model version from step 07
+                   "prob_over25", "prob_btts",
+                   "prob_ah_h_m15", "prob_ah_h_00", "prob_ah_h_p15",
+                   "model_version",
                    # honest-record columns from step 07 (HONEST-PREDICTIONS-PLAN.md)
                    "split", "record", "home_goals", "away_goals", "generated_utc",
                    # after-extra-time score + shootout winner (issue #411)
