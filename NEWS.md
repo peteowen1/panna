@@ -1,3 +1,17 @@
+# panna 0.3.139
+
+- Game logs (10b): events filed under a second, events-only player id are now mapped to the player's
+  lineup id (issue #541). For some players the event feed carries an id that no lineup row has, in a
+  handful of matches, so their lineup minutes and their actions never met and the player-match had no
+  row (Hamad Al Yami, SAU 2020-21). `build_event_lineup_id_map()` pairs, in full-feed matches, a lineup
+  player with minutes and no events with an events-only id on the same team (exactly one of each, or
+  an exact name match), and keeps a pair only when it repeats in 2+ matches of the league-season;
+  `apply_event_lineup_id_map()` rewrites `player_id` / `receiver_player_id` in the events and in the
+  cached SPADL, in those matches only. On the 30 Nov opta-latest files, lineup rows with 45+ minutes
+  and no events under their id: SAU 488 -> 187, ESP 161 -> 50, UEL 404 -> 316, EPL 108 -> 108. Every
+  row left is in a team-match whose events carry a blank player_id (a different cause, not mapped).
+  SAU 2020-21: 21 -> 0. Only 10b is wired; 10c and the RAPM pipeline still read the raw ids.
+
 # panna 0.3.138
 
 - 08b (`psr-weekly-snapshot.yml`): opt-in skills sidecar for the player-stat model (P1). Dispatch with
