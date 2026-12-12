@@ -15,6 +15,9 @@ wpa_build_ledger(
   own_goal_credit = 0.25,
   own_goal_relief = 0.25,
   tol = 1e-06,
+  penalty_credit = TRUE,
+  red_card_credit = TRUE,
+  keep_payments = FALSE,
   verbose = TRUE
 )
 }
@@ -52,6 +55,19 @@ full removal). Default 0.25; 0 gives the old split.}
 
 \item{tol}{Largest allowed gap between a team's total and its target, and
 between the engine's match total and (result - opening win chance).}
+
+\item{penalty_credit}{Route penalty-winning WP cleanly to fouled players,
+pool defensive-foul penalty wins (clearing \code{winner_id} so the penalty
+taker does not receive a phantom turnover-winner bonus), and reprice
+penalty-spot (88.5, 50.0) kicks at \code{PENALTY_XG} in \code{shot_scale} WP units
+when \code{is_penalty} is missing. Default \code{TRUE}.}
+
+\item{red_card_credit}{Attribute red-card WP swings directly to the sent-off
+player (role \code{red_card}, routed into \code{wpa_own}) without altering match or
+team conservation. Default \code{TRUE}.}
+
+\item{keep_payments}{If \code{TRUE}, attach per-action payments table as
+attribute \code{payments}. Default \code{FALSE}.}
 
 \item{verbose}{Print a summary. Default \code{TRUE}.}
 }

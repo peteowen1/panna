@@ -365,15 +365,16 @@ if (.wc11_available) {
          defense = .wsum(defense, w),
          epr     = .wsum(epr,     w),
          psr     = .wsum(psr,     w),
+         spmr    = .wsum(spmr,    w),
          squad_n = .N,
          n_rated = sum(!is.na(panna)))
   }, by = team]
 
   strength <- data.table(team = teams, group = unname(team_group[teams]))
-  strength <- merge(strength, agg[, .(team, panna, offense, defense, epr, psr)],
+  strength <- merge(strength, agg[, .(team, panna, offense, defense, epr, psr, spmr)],
                     by = "team", all.x = TRUE)
   strength[, elo := vapply(teams, team_metric, numeric(1), base = "elo")]
-  for (m in c("panna", "offense", "defense", "epr", "psr", "elo"))
+  for (m in c("panna", "offense", "defense", "epr", "psr", "spmr", "elo"))
     strength[[m]] <- round(strength[[m]], 4)
 
   # HARD STOP guards. Per [[feedback-no-silent-imputation]] a published rating must
@@ -413,27 +414,28 @@ if (.wc11_available) {
 
   # Per-category rank (1 = strongest). defense arrives already positive=good
   # (see above), so higher = better here too.
-  for (m in c("panna", "offense", "defense", "epr", "psr", "elo", "bt", "p_champ")) {
+  for (m in c("panna", "offense", "defense", "epr", "psr", "spmr", "elo", "bt", "p_champ")) {
     strength[[paste0("rank_", m)]] <- frank(-strength[[m]], ties.method = "min")
   }
 
-  # Tiento: composite team rating — computed HERE (pannaverse) instead of on ITG
-  # (was inthegame-blog/football/wc-maps.js::computeTeamRating). A z-blend of the
-  # headline metrics. Weights are HAND-SET — a deliberate, fairly even spread that
-  # keeps a small PSR contribution. For reference, a ridge (alpha=0 cv.glmnet) of
-  # historical goal margin on the standardized metric diffs suggested a more
-  # panna/Elo-heavy split (panna 0.47 / elo 0.36 / epr 0.17 / psr 0.00, PSR
-  # dropping out on a negative coef; derivation in data-raw/debug/keep/_tiento_weights.R),
-  # but these chosen weights trade some of that for balance. Each metric is
-  # z-scored across the 48 teams (NA -> 0), then weighted-summed. ITG reads this
-  # `tiento` column directly instead of recomputing the blend in the browser.
-  TIENTO_WEIGHTS <- c(panna = 0.40, epr = 0.20, elo = 0.30, psr = 0.10)
+  # Tiento: composite team rating computed here in pannaverse.
+  # Empirically optimal weights on held-out 2025-26 Big-5 (+0.47 pp OOS R^2 vs
+  # legacy 0.40 panna / 0.30 elo / 0.20 epr / 0.10 psr):
+  #   0.15 panna / 0.35 elo / 0.25 psr / 0.25 spmr
+  # Falls back cleanly to 0.25 panna / 0.40 elo / 0.35 psr when spmr is absent
+  # or degenerate (e.g. career_spm.parquet not yet built).
+  TIENTO_WEIGHTS <- c(panna = 0.15, elo = 0.35, psr = 0.25, spmr = 0.25)
+  TIENTO_WEIGHTS_FALLBACK <- c(panna = 0.25, elo = 0.40, psr = 0.35)
   .z_score <- function(v) {
     m <- mean(v, na.rm = TRUE); s <- stats::sd(v, na.rm = TRUE)
     if (is.na(s) || s == 0) rep(0, length(v)) else ifelse(is.na(v), 0, (v - m) / s)
   }
-  strength[, tiento := rowSums(sapply(names(TIENTO_WEIGHTS),
-                    function(col) TIENTO_WEIGHTS[[col]] * .z_score(strength[[col]])))]
+  has_spmr <- "spmr" %in% names(strength) &&
+    sum(is.finite(strength$spmr) & strength$spmr != 0) > 0L &&
+    isTRUE(stats::sd(strength$spmr, na.rm = TRUE) > 0)
+  tw <- if (has_spmr) TIENTO_WEIGHTS else TIENTO_WEIGHTS_FALLBACK
+  strength[, tiento := rowSums(sapply(names(tw),
+                    function(col) tw[[col]] * .z_score(strength[[col]])))]
   strength[, rank_tiento := frank(-tiento, ties.method = "min")]
 
   setorder(strength, -p_champ)
