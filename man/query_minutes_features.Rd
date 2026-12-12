@@ -43,7 +43,7 @@ non-tournament rows are zeroed).}
 }
 \value{
 Data.table with one row per player, columns matching the model's
-\code{feature_cols}. Pass directly to \code{predict_minutes()}.
+\code{feature_cols}.
 }
 \description{
 Compute minutes-model features for a specific list of players at a date
@@ -52,7 +52,6 @@ Compute minutes-model features for a specific list of players at a date
 Other expected minutes: 
 \code{\link{build_team_expected_minutes}()},
 \code{\link{classify_role}()},
-\code{\link{predict_minutes}()},
 \code{\link{prepare_minutes_cache}()}
 }
 \concept{expected minutes}

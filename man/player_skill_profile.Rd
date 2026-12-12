@@ -61,6 +61,5 @@ Other estimated skills:
 \code{\link{estimate_player_skills}()},
 \code{\link{estimate_player_skills_at_date}()},
 \code{\link{get_default_decay_params}()},
-\code{\link{inspect_skill}()}
 }
 \concept{estimated skills}

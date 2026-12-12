@@ -49,7 +49,7 @@ coefficient), \code{offset} (\code{= -strength * shrink}, add to value to
 neutralize), \code{n_bridge} (multi-league player-seasons touching it).
 }
 \description{
-A connected, all-bridges alternative to \code{\link{compute_league_offsets}}.
+A connected, all-bridges league-strength estimator.
 Instead of bridging every league only to a single anchor (UCL), it uses
 \strong{every} same-season pairing a player straddles — domestic league,
 continental cup (UCL/UEL), and international tournament (WC/Euro/Copa) — and
@@ -65,7 +65,7 @@ than in their other competitions that season ("league ease"). The returned
 \code{offset} is the negation (the amount to ADD to a player's value to put
 them on a league-neutral, Big-5-equivalent scale).
 
-Versus \code{compute_league_offsets} this (a) multiplies the effective bridge
+Versus the older single-anchor estimator (removed) this (a) multiplies the effective bridge
 count (UCL goes from a lone anchor to thousands of bridges), (b) connects
 isolated leagues through the international web (an A-League player who played
 the World Cup links A-League into the graph without ever touching UCL), and
@@ -73,7 +73,7 @@ the World Cup links A-League into the graph without ever touching UCL), and
 \code{epv_total} for EPR, etc. Each metric gets its own table on its own scale.
 }
 \seealso{
-\code{\link{compute_league_offsets}}, \code{\link{compute_psr_league_offsets}}
+\code{\link{compute_psr_league_offsets}}
 
 Other league offsets: 
 \code{\link{apply_epr_league_offsets}()},

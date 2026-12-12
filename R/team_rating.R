@@ -111,20 +111,4 @@ fit_bt_ratings <- function(predictions,
     converged = fit$convergence == 0L
   )
 }
-
-#' Convert BT ratings to a match probability
-#'
-#' @param r_home Rating of home team
-#' @param r_away Rating of away team
-#' @param home_adv Home-advantage param (log-odds). Pass 0 for neutral venue.
-#' @param nu Draw-frequency param.
-#' @return Named vector with `prob_H`, `prob_D`, `prob_A`.
-#' @family world cup simulation
-#' @export
-bt_match_prob <- function(r_home, r_away, home_adv = 0, nu = 0.5) {
-  rh <- r_home + home_adv
-  ra <- r_away
-  eH <- exp(rh); eA <- exp(ra); eD <- nu * exp((rh + ra) / 2)
-  z <- eH + eA + eD
-  c(prob_H = eH / z, prob_D = eD / z, prob_A = eA / z)
-}
+

@@ -60,8 +60,6 @@ as a blend of the pooled and international-specialist models
 }
 \seealso{
 Other world cup simulation: 
-\code{\link{bt_match_prob}()},
-\code{\link{compute_league_offsets}()},
 \code{\link{fit_bt_ratings}()},
 \code{\link{match_is_international}()},
 \code{\link{mirror_match_rows}()},
