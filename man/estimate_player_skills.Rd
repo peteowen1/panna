@@ -73,7 +73,6 @@ Other estimated skills:
 \code{\link{compute_position_multipliers}()},
 \code{\link{estimate_player_skills_at_date}()},
 \code{\link{get_default_decay_params}()},
-\code{\link{inspect_skill}()},
 \code{\link{player_skill_profile}()}
 }
 \concept{estimated skills}

@@ -10,48 +10,6 @@
 #' @name transfermarkt-bridge
 NULL
 
-#' Download and cache a Transfermarkt CSV table from `salimt/football-datasets`
-#'
-#' @param table Table name: one of `"player_market_value"`,
-#'   `"player_latest_market_value"`, `"transfer_history"`, `"player_injuries"`,
-#'   `"player_profiles"`, `"team_details"`.
-#' @param cache_dir Local cache directory (defaults to `tempdir()`).
-#' @param force Logical; re-download even if cached (default `FALSE`).
-#' @return A `data.table`.
-#' @export
-fetch_transfermarkt_csv <- function(table = c("player_latest_market_value",
-                                              "player_market_value",
-                                              "transfer_history",
-                                              "player_injuries",
-                                              "player_profiles",
-                                              "team_details"),
-                                    cache_dir = file.path(tempdir(), "transfermarkt_cache"),
-                                    force = FALSE) {
-  table <- match.arg(table)
-  dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
-  dest <- file.path(cache_dir, paste0(table, ".csv"))
-  is_lfs_ptr <- function(path) {
-    if (!file.exists(path) || file.size(path) > 512) return(FALSE)
-    first <- tryCatch(readLines(path, n = 1L, warn = FALSE), error = function(e) "")
-    length(first) > 0L && grepl("^version https://git-lfs\\.github\\.com/spec/v1", first[1])
-  }
-  if (!file.exists(dest) || file.size(dest) < 100 || is_lfs_ptr(dest) || isTRUE(force)) {
-    url_raw <- sprintf(
-      "https://raw.githubusercontent.com/salimt/football-datasets/main/datalake/transfermarkt/%s/%s.csv",
-      table, table
-    )
-    utils::download.file(url_raw, destfile = dest, mode = "wb", quiet = TRUE)
-    if (is_lfs_ptr(dest)) {
-      url_lfs <- sprintf(
-        "https://media.githubusercontent.com/media/salimt/football-datasets/main/datalake/transfermarkt/%s/%s.csv",
-        table, table
-      )
-      utils::download.file(url_lfs, destfile = dest, mode = "wb", quiet = TRUE)
-    }
-  }
-  data.table::fread(dest, showProgress = FALSE)
-}
-
 #' Summarise strictly-causal club squad valuation & net transfer spend priors
 #'
 #' Computes each club's strictly as-of (`<= asof_date`) total squad valuation,

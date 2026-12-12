@@ -331,19 +331,6 @@ fit_duel_model <- function(prepped, nfolds = 5, max_depth = 5, eta = 0.1,
   stats::predict(sub$model, X)
 }
 
-#' Predict a duel contest win probability
-#' @param duel_model Fitted model from \code{fit_duel_model}/\code{load_duel_model}.
-#' @param features data.table of features (from \code{prepare_duels_from_events}).
-#' @param contest One of the five contest names.
-#' @return Numeric vector of P(win).
-#' @family xduel
-#' @export
-predict_duel <- function(duel_model, features, contest = names(.DUEL_CONTESTS)) {
-  contest <- match.arg(contest)
-  .predict_contest(duel_model[[contest]], features)
-}
-
-
 #' Aggregate duels-above-expected per player (optionally per match)
 #'
 #' Above-expected analogue of the old accuracy ratios: for each of the five

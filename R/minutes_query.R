@@ -193,7 +193,7 @@ prepare_minutes_cache <- function(lineups,
 #'   otherwise they are 0 (matches the training convention where
 #'   non-tournament rows are zeroed).
 #' @return Data.table with one row per player, columns matching the model's
-#'   `feature_cols`. Pass directly to `predict_minutes()`.
+#'   `feature_cols`.
 #' @family expected minutes
 #' @export
 query_minutes_features <- function(cache,
