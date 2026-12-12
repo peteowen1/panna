@@ -450,3 +450,47 @@ test_that("aggregate_player_game_wpa include_lineup_only gives WPA 0, not a miss
   expect_false("p3" %in% on$player_id)
   expect_equal(on[on$player_id == "p1", ]$wpa_total, 0.1)
 })
+
+test_that("add_red_card_to_chains aligns on first post-card action (any team), respects period, excludes coaches, keeps 2nd red", {
+  chains <- data.frame(
+    match_id = "m1",
+    action_id = 1:6,
+    team_id = c("H", "A", "A", "H", "H", "A"),
+    player_id = c("h1", "a1", "a1", "h2", "h3", "a2"),
+    player_name = c("H1", "A1", "A1", "H2", "H3", "A2"),
+    action_type = c("pass", "foul", "shot", "pass", "pass", "pass"),
+    result = c("success", "success", "fail", "success", "success", "success"),
+    period_id = c(1L, 2L, 2L, 2L, 2L, 2L),
+    time_seconds = c(2800, 2916, 3296, 3350, 4800, 5100),
+    is_own_goal = FALSE,
+    epv = 0.01,
+    xg = 0,
+    stringsAsFactors = FALSE
+  )
+  # 1) Coach red card (blank player_id) at 20' -> must be ignored
+  # 2) Home straight red (h4) at period 2, 52:35 (3155s) -> must land on action 3 (Away shot at 3296s!)
+  # 3) Home 2nd red (h5) at period 2, 82:00 (4920s) -> must land on action 6 (Away pass at 5100s!)
+  events <- data.frame(
+    match_id = "m1",
+    type_id = c(17L, 17L, 17L),
+    team_id = c("H", "H", "H"),
+    player_id = c("", "h4", "h5"),
+    period_id = c(1L, 2L, 2L),
+    minute = c(20L, 52L, 82L),
+    second = c(0L, 35L, 0L),
+    qualifier_json = c('{"283":"coach1","33":null}', '{"33":null}', '{"32":null}'),
+    stringsAsFactors = FALSE
+  )
+  ch <- add_red_card_to_chains(chains, events)
+  expect_equal(ch$red_card, c(0L, 0L, 1L, 0L, 0L, 1L))
+  expect_equal(ch$red_card_team_id, c(NA, NA, "H", NA, NA, "H"))
+  expect_equal(ch$red_card_player_id, c(NA, NA, "h4", NA, NA, "h5"))
+
+  mr <- data.frame(match_id = "m1", home_team_id = "H", away_team_id = "A",
+                   home_goals = 0, away_goals = 1, stringsAsFactors = FALSE)
+  wf <- create_wp_features(ch, mr)
+  # Even though actions 3 and 6 are Away actions, red_cards_home increments!
+  expect_equal(wf$red_cards_home, c(0L, 0L, 1L, 1L, 1L, 2L))
+  expect_equal(wf$red_cards_away, c(0L, 0L, 0L, 0L, 0L, 0L))
+  expect_equal(wf$red_card_diff, c(0L, 0L, 1L, 1L, 1L, 2L))
+})

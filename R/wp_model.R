@@ -50,10 +50,14 @@
 #' @family possession chains
 #' @export
 add_red_card_to_chains <- function(chains, events) {
-  dt <- data.table::as.data.table(chains)
+  dt <- data.table::copy(data.table::as.data.table(chains))
   # Default: no reds. Keeps callers simple -- create_wp_features then computes
   # red_card_diff == 0 for these matches (same as before, but now data-driven).
-  dt[, red_card := 0L]
+  dt[, `:=`(
+    red_card = 0L,
+    red_card_team_id = NA_character_,
+    red_card_player_id = NA_character_
+  )]
 
   ev <- data.table::as.data.table(events)
   needed <- c("match_id", "type_id", "team_id", "minute", "qualifier_json")
@@ -75,28 +79,100 @@ add_red_card_to_chains <- function(chains, events) {
   reds <- cards[is_red == TRUE]
   if (nrow(reds) == 0L) return(dt[])
 
+  # Exclude coach / manager / non-player red cards (blank or missing player_id)
+  # when player_id is available -- a touchline dismissal does not reduce the
+  # on-pitch team to 10 men.
+  has_pid <- "player_id" %in% names(reds)
+  if (has_pid) {
+    pid_chr <- as.character(reds$player_id)
+    reds <- reds[!is.na(pid_chr) & nzchar(trimws(pid_chr))]
+    if (nrow(reds) == 0L) return(dt[])
+  }
+
   # Card time on the SPADL clock: time_seconds = minute*60 + second.
+  has_per <- ("period_id" %in% names(dt)) && ("period_id" %in% names(reds))
   reds[, card_time := as.numeric(minute) * 60 +
          (if ("second" %in% names(reds)) as.numeric(second) else 0)]
-  # Earliest red per (match, team) -- a team's first dismissal is the one that
-  # changes the man-count game state.
-  reds <- reds[!is.na(card_time),
-               .(card_time = min(card_time, na.rm = TRUE)),
-               by = .(match_id, team_id)]
+  reds[, .rc_per := if (has_per) as.integer(period_id) else 1L]
+  reds[, .rc_pid := if (has_pid) as.character(player_id) else NA_character_]
+  reds <- reds[is.finite(card_time)]
   if (nrow(reds) == 0L) return(dt[])
 
-  dt[, .row_id := .I]
-  # For each carded (match, team), flag the team's chain action nearest the
-  # card time. nearest = smallest |time_seconds - card_time|.
-  flag_rows <- integer(0)
-  for (i in seq_len(nrow(reds))) {
-    cand <- dt[match_id == reds$match_id[i] & team_id == reds$team_id[i]]
-    if (nrow(cand) == 0L) next
-    j <- which.min(abs(cand$time_seconds - reds$card_time[i]))
-    flag_rows <- c(flag_rows, cand$.row_id[j])
+  # Preserve ALL distinct on-pitch red cards per match (including 2nd red cards
+  # for the same team), deduplicating only repeated feed rows for the same
+  # dismissed player.
+  if (has_pid) {
+    data.table::setorder(reds, match_id, team_id, .rc_pid, .rc_per, card_time)
+    reds <- reds[, .SD[1L], by = .(match_id, team_id, .rc_pid)]
+  } else {
+    data.table::setorder(reds, match_id, team_id, .rc_per, card_time)
+    reds <- reds[, .SD[1L], by = .(match_id, team_id, .rc_per, card_time)]
   }
-  if (length(flag_rows) > 0L) dt[.row_id %in% flag_rows, red_card := 1L]
-  dt[, .row_id := NULL]
+  data.table::setorder(reds, match_id, .rc_per, card_time)
+
+  # Match each red card to the FIRST SPADL action in the match (by EITHER team)
+  # at or after (period_id, card_time). Matching only the carded team's actions
+  # or using abs(time_diff) misplaced red cards onto earlier passes or minutes
+  # later after the opponent's resulting free kick / penalty.
+  dt[, .orig_row := .I]
+  dt[, .dt_per := if (has_per) as.integer(period_id) else 1L]
+  dt[, .dt_tsec := as.numeric(time_seconds)]
+  has_aid <- "action_id" %in% names(dt)
+  if (has_aid) {
+    data.table::setorder(dt, match_id, .dt_per, .dt_tsec, action_id, .orig_row)
+  } else {
+    data.table::setorder(dt, match_id, .dt_per, .dt_tsec, .orig_row)
+  }
+
+  m_split <- split(seq_len(nrow(dt)), dt$match_id)
+  dt_per <- dt$.dt_per
+  dt_tsec <- dt$.dt_tsec
+  rc_ev_rows <- list()
+
+  for (i in seq_len(nrow(reds))) {
+    m <- reds$match_id[i]
+    m_rows <- m_split[[m]]
+    if (is.null(m_rows) || !length(m_rows)) next
+    r_per <- reds$.rc_per[i]
+    r_t <- reds$card_time[i]
+    ok <- if (has_per) {
+      (dt_per[m_rows] > r_per) | (dt_per[m_rows] == r_per & dt_tsec[m_rows] >= r_t)
+    } else {
+      dt_tsec[m_rows] >= r_t
+    }
+    hit <- which(ok)
+    if (!length(hit)) next
+    row_k <- m_rows[hit[1L]]
+    rtm <- as.character(reds$team_id[i])
+    rpl <- as.character(reds$.rc_pid[i])
+    dt$red_card[row_k] <- dt$red_card[row_k] + 1L
+    dt$red_card_team_id[row_k] <- if (is.na(dt$red_card_team_id[row_k])) {
+      rtm
+    } else {
+      paste0(dt$red_card_team_id[row_k], ";", rtm)
+    }
+    if (!is.na(rpl) && nzchar(rpl)) {
+      dt$red_card_player_id[row_k] <- if (is.na(dt$red_card_player_id[row_k])) {
+        rpl
+      } else {
+        paste0(dt$red_card_player_id[row_k], ";", rpl)
+      }
+    }
+    rc_ev_rows[[length(rc_ev_rows) + 1L]] <- data.table::data.table(
+      match_id = m,
+      action_id = if (has_aid) dt$action_id[row_k] else dt$.orig_row[row_k],
+      red_team_id = rtm,
+      red_player_id = rpl,
+      red_period_id = r_per,
+      red_time_seconds = r_t
+    )
+  }
+
+  data.table::setorder(dt, .orig_row)
+  dt[, c(".orig_row", ".dt_per", ".dt_tsec") := NULL]
+  if (length(rc_ev_rows) > 0L) {
+    data.table::setattr(dt, "red_card_events", data.table::rbindlist(rc_ev_rows))
+  }
   dt[]
 }
 
@@ -208,8 +284,13 @@ add_red_card_to_chains <- function(chains, events) {
 #' @export
 create_wp_features <- function(spadl_with_epv, match_results = NULL,
                                 home_teams = NULL) {
-  dt <- data.table::as.data.table(spadl_with_epv)
-  data.table::setorder(dt, match_id, period_id, time_seconds)
+  rc_ev_attr <- attr(spadl_with_epv, "red_card_events")
+  dt <- data.table::copy(data.table::as.data.table(spadl_with_epv))
+  if ("action_id" %in% names(dt)) {
+    data.table::setorder(dt, match_id, period_id, time_seconds, action_id)
+  } else {
+    data.table::setorder(dt, match_id, period_id, time_seconds)
+  }
 
   # Determine home team per match
 
@@ -349,14 +430,36 @@ create_wp_features <- function(spadl_with_epv, match_results = NULL,
   }
 
   # --- Red card state (if available) ---
-  if ("red_card" %in% names(dt)) {
-    dt[, home_red := as.integer(red_card == 1L & is_home == 1L)]
-    dt[, away_red := as.integer(red_card == 1L & is_home == 0L)]
-    dt[, cum_home_reds := cumsum(home_red), by = match_id]
-    dt[, cum_away_reds := cumsum(away_red), by = match_id]
-    dt[, red_card_diff := cum_home_reds - cum_away_reds]
+  if ("red_card_team_id" %in% names(dt)) {
+    # Resolve each dismissal against home_team_id directly (independent of
+    # which team performed the first action after the red card). Supports
+    # multiple simultaneous dismissals separated by ";".
+    dt[, `:=`(home_red = 0L, away_red = 0L)]
+    rc_idx <- which(!is.na(dt$red_card_team_id) & nzchar(dt$red_card_team_id))
+    if (length(rc_idx) > 0L) {
+      ht_vec <- as.character(dt$home_team_id[rc_idx])
+      rt_vec <- as.character(dt$red_card_team_id[rc_idx])
+      h_inc <- integer(length(rc_idx))
+      a_inc <- integer(length(rc_idx))
+      for (ii in seq_along(rc_idx)) {
+        tms <- strsplit(rt_vec[ii], ";", fixed = TRUE)[[1L]]
+        h_inc[ii] <- sum(tms == ht_vec[ii])
+        a_inc[ii] <- sum(tms != ht_vec[ii])
+      }
+      dt$home_red[rc_idx] <- h_inc
+      dt$away_red[rc_idx] <- a_inc
+    }
+    dt[, red_cards_home := cumsum(home_red), by = match_id]
+    dt[, red_cards_away := cumsum(away_red), by = match_id]
+    dt[, red_card_diff := red_cards_home - red_cards_away]
+  } else if ("red_card" %in% names(dt)) {
+    dt[, home_red := as.integer(red_card > 0L & is_home == 1L)]
+    dt[, away_red := as.integer(red_card > 0L & is_home == 0L)]
+    dt[, red_cards_home := cumsum(home_red), by = match_id]
+    dt[, red_cards_away := cumsum(away_red), by = match_id]
+    dt[, red_card_diff := red_cards_home - red_cards_away]
   } else {
-    dt[, red_card_diff := 0L]
+    dt[, `:=`(red_cards_home = 0L, red_cards_away = 0L, red_card_diff = 0L)]
   }
 
   # --- Period ---
@@ -409,13 +512,17 @@ create_wp_features <- function(spadl_with_epv, match_results = NULL,
 
   # Keep additional columns needed for WPA computation and chain joins (original_event_id)
   keep_cols <- intersect(
-    c(feature_cols, "original_event_id", "result", "home_team_id",
+    c(feature_cols, "red_cards_home", "red_cards_away",
+      "red_card", "red_card_team_id", "red_card_player_id",
+      "original_event_id", "result", "home_team_id",
       "receiver_player_id", "receiver_player_name",
       "receiver_team_id", "player_credit", "epv_delta"),
     names(dt)
   )
 
-  dt[, ..keep_cols]
+  out <- dt[, ..keep_cols]
+  if (!is.null(rc_ev_attr)) data.table::setattr(out, "red_card_events", rc_ev_attr)
+  out
 }
 
 
@@ -475,6 +582,7 @@ train_wp_model <- function(wp_features, nrounds = 500L, max_depth = 4L,
     cli::cli_abort("Package {.pkg xgboost} required for WP model training")
   }
 
+  rc_ev_attr <- attr(wp_features, "red_card_events")
   dt <- data.table::as.data.table(wp_features)
 
   if (!"wp_label" %in% names(dt)) {
@@ -625,6 +733,7 @@ predict_wp <- function(wp_model, wp_features, team_agnostic = FALSE) {
     cli::cli_abort("{.arg team_agnostic} needs a structural WP model ({.fn train_wp_structural}); this model has no strength input.")
   }
 
+  rc_ev_attr <- attr(wp_features, "red_card_events")
   dt <- data.table::as.data.table(wp_features)
   feature_names <- wp_model$feature_names
   mat <- as.matrix(dt[, ..feature_names])
@@ -708,6 +817,7 @@ add_wp_vars <- function(wp_features, wp_model, centre = TRUE, team_agnostic = FA
     stop(sprintf("add_wp_vars: wp_features missing required column(s): %s",
                  paste(missing, collapse = ", ")), call. = FALSE)
   }
+  rc_ev_attr <- attr(wp_features, "red_card_events")
   dt <- data.table::as.data.table(wp_features)
 
   # The WP model predicts P(possession team wins) — so `wp` at event t
@@ -763,6 +873,7 @@ add_wp_vars <- function(wp_features, wp_model, centre = TRUE, team_agnostic = FA
 
   # Clean up internal columns
   dt[, c("wp_next", "team_id_next") := NULL]
+  if (!is.null(rc_ev_attr)) data.table::setattr(dt, "red_card_events", rc_ev_attr)
 
   dt
 }

@@ -1026,7 +1026,8 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
             w <- wl[match_id %in% mids]
             if (agnostic) w[is.na(elo_diff), elo_diff := 0]   # zeroed by team_agnostic anyway
             w <- add_wp_vars(w, wpa_ledger_model, centre = FALSE, team_agnostic = agnostic)
-            w_cols <- intersect(c("match_id", "action_id", "team_id", "wp", "wpa", "wp_goal_value"), names(w))
+            w_cols <- intersect(c("match_id", "action_id", "team_id", "wp", "wpa", "wp_goal_value",
+                                  "red_card", "red_card_team_id", "red_card_player_id"), names(w))
             data.table::as.data.table(wpa_build_ledger(
               spadl_ng[spadl_ng$match_id %in% mids, ], w[, ..w_cols],
               fixtures = fx_l[match_id %in% mids], lineups = lineups, adj = ng_adj,

@@ -441,7 +441,7 @@ calculate_epr_regression <- function(player_game_epv,
   players <- sort(unique(dt$player_id))
   n_obs <- nrow(dt)
   n_players <- length(players)
-  t_log(sprintf("rows=%d, players=%d, ref=%s, decay=%d",
+  t_log(sprintf("rows=%d, players=%d, ref=%s, decay=%.1f",
                 n_obs, n_players, ref_date, decay))
 
   # ---- Player tier classification (for player * tier interaction) ----
@@ -688,24 +688,37 @@ calculate_epr_regression <- function(player_game_epv,
 #'   \code{ng_offensive}, \code{ng_defensive}, and ideally \code{position},
 #'   \code{league}, \code{season}, and \code{opp_def_rating}.
 #' @param ref_date Snapshot date (only matches strictly before this are used).
-#' @param half_life True exponential half-life in days (default 300 days,
-#'   corresponding to \code{decay = 300 / log(2) = 432.8} days in
-#'   \code{exp(-days / decay)}).
+#' @param half_life True exponential half-life in days (default 600 days,
+#'   corresponding to \code{decay = 600 / log(2) = 865.6} days in
+#'   \code{exp(-days / decay)}). Empirically outperformed 300 days on Big-5 OOS.
 #' @param prior_strength Equivalent-games ridge prior (default 5).
-#' @param league_offsets Optional cross-league calibration offsets passed to
-#'   \code{\link{calculate_epr_regression}}.
+#' @param league_offsets Cross-league calibration offsets:
+#'   \itemize{
+#'     \item \code{NULL} (default): no cross-league shift (within-league-season
+#'       FE only).
+#'     \item \code{"psr"}: compute PSR-anchored league offsets strictly before
+#'       \code{ref_date} via \code{\link{compute_psr_league_offsets}} (using
+#'       \code{psv} on \code{game_logs}, avoiding noisy raw net-goals bridge
+#'       estimates) and end-add each player's decay-weighted league offset
+#'       after fitting the ridge regression with league-season FE intact.
+#'     \item A data.frame / data.table with columns \code{league} and either
+#'       \code{offset_off} + \code{offset_def} or a single \code{offset} column
+#'       (split 50/50 across offence and defence), end-added by each player's
+#'       decay-weighted league exposure strictly before \code{ref_date}.
+#'   }
 #' @param verbose Print step timings (default \code{FALSE}).
 #' @param ... Additional arguments passed to
 #'   \code{\link{calculate_epr_regression}}.
 #'
 #' @return A data.table with \code{player_id}, \code{player_name}, \code{epr},
 #'   \code{epr_offensive}, \code{epr_defensive}, \code{n_games},
-#'   \code{wt_games}.
+#'   \code{wt_games} (and \code{epr_league_offset} when \code{league_offsets}
+#'   is supplied).
 #' @family epr
 #' @export
 build_epr_from_net_goals <- function(game_logs,
                                      ref_date = NULL,
-                                     half_life = 300,
+                                     half_life = 600,
                                      prior_strength = 5,
                                      league_offsets = NULL,
                                      verbose = FALSE,
@@ -714,16 +727,101 @@ build_epr_from_net_goals <- function(game_logs,
     cli::cli_abort("{.arg half_life} must be one positive number in days.")
   }
   decay <- half_life / log(2)
-  calculate_epr_regression(
+
+  # Keep league-season FE intact inside the ridge regression so players shrink
+  # toward their own league prior, then end-add external/PSR-anchored league
+  # offsets weighted by each player's decay-weighted league exposure < ref_date.
+  res <- calculate_epr_regression(
     player_game_epv = game_logs,
     ref_date = ref_date,
     decay = decay,
     prior_strength = prior_strength,
-    league_offsets = league_offsets,
+    league_offsets = NULL,
     use_net_goals = TRUE,
     verbose = verbose,
     ...
   )
+  if (is.null(league_offsets) || nrow(res) == 0L) return(res)
+
+  gl <- data.table::as.data.table(game_logs)
+  if (!"minutes_played" %in% names(gl) && "total_minutes" %in% names(gl)) {
+    gl[, minutes_played := total_minutes]
+  }
+  if (!inherits(gl$match_date, "Date")) gl[, match_date := as.Date(match_date)]
+  rd <- if (is.null(ref_date)) max(gl$match_date, na.rm = TRUE) else as.Date(ref_date)
+  gl <- gl[match_date < rd]
+  lg_col <- intersect(c("league", "competition"), names(gl))[1]
+  if (is.na(lg_col) || nrow(gl) == 0L) {
+    cli::cli_warn("build_epr_from_net_goals: no league column for league_offsets; returning unshifted EPR.")
+    res[, epr_league_offset := 0]
+    return(res[])
+  }
+
+  # Resolve offset table: "psr" -> causal PSR league network (< ref_date);
+  # data.frame -> external offsets (PSR, RAPM, or explicit off/def table).
+  off_dt <- if (is.character(league_offsets) && length(league_offsets) == 1L) {
+    mode <- tolower(league_offsets)
+    if (!identical(mode, "psr")) {
+      cli::cli_abort("{.arg league_offsets} character mode must be {.val psr}, not {.val {league_offsets}}.")
+    }
+    if (!"psv" %in% names(gl) || all(is.na(gl$psv))) {
+      cli::cli_abort("league_offsets = 'psr' requires a non-NA {.field psv} column in {.arg game_logs} (or pass a precomputed offset table).")
+    }
+    psr_in <- data.table::copy(gl)
+    if (!"league" %in% names(psr_in)) psr_in[, league := psr_in[[lg_col]]]
+    compute_psr_league_offsets(psr_in, verbose = verbose)
+  } else if (is.data.frame(league_offsets)) {
+    data.table::as.data.table(league_offsets)
+  } else {
+    cli::cli_abort("{.arg league_offsets} must be NULL, {.val psr}, or a data.frame of league offsets.")
+  }
+
+  if (!"league" %in% names(off_dt)) {
+    cli::cli_abort("league_offsets must contain a {.field league} column.")
+  }
+  if (all(c("offset_off", "offset_def") %in% names(off_dt))) {
+    off_map <- off_dt[, .(league = as.character(league),
+                          offset_off = as.numeric(offset_off),
+                          offset_def = as.numeric(offset_def))]
+  } else if ("offset" %in% names(off_dt)) {
+    off_map <- off_dt[, .(league = as.character(league),
+                          offset_off = 0.5 * as.numeric(offset),
+                          offset_def = 0.5 * as.numeric(offset))]
+  } else {
+    cli::cli_abort("league_offsets must have columns {.field offset} or {.field offset_off}/{.field offset_def}.")
+  }
+
+  # Match both 3-letter codes (ENG, ESP, ...) and Opta competition names (EPL, La_Liga, ...).
+  gl_lg <- as.character(gl[[lg_col]])
+  gl_comp <- vapply(unique(gl_lg[!is.na(gl_lg)]), function(L) {
+    tryCatch(to_opta_league(L), error = function(e) L)
+  }, character(1))
+  alias_rows <- data.table::data.table(raw = names(gl_comp), comp = unname(gl_comp))
+  off_direct <- off_map[, .(raw = league, offset_off, offset_def)]
+  off_via_comp <- merge(alias_rows, off_map, by.x = "comp", by.y = "league")[, .(raw, offset_off, offset_def)]
+  off_full <- unique(data.table::rbindlist(list(off_direct, off_via_comp)), by = "raw")
+
+  # Decay-weighted league offset per player strictly before ref_date
+  gl[, .w_epr := exp(-as.numeric(rd - match_date) / decay) * pmax(as.numeric(minutes_played), 1) / 90]
+  gl[, .lg_raw := gl_lg]
+  gl <- merge(gl, off_full, by.x = ".lg_raw", by.y = "raw", all.x = TRUE, sort = FALSE)
+  gl[is.na(offset_off), offset_off := 0]
+  gl[is.na(offset_def), offset_def := 0]
+  p_off <- gl[, .(
+    .poff = sum(.w_epr * offset_off, na.rm = TRUE) / pmax(sum(.w_epr, na.rm = TRUE), 1e-12),
+    .pdef = sum(.w_epr * offset_def, na.rm = TRUE) / pmax(sum(.w_epr, na.rm = TRUE), 1e-12)
+  ), by = player_id]
+
+  res <- merge(res, p_off, by = "player_id", all.x = TRUE, sort = FALSE)
+  res[is.na(.poff), .poff := 0]
+  res[is.na(.pdef), .pdef := 0]
+  res[, epr_offensive := epr_offensive + .poff]
+  res[, epr_defensive := epr_defensive + .pdef]
+  res[, epr := epr_offensive + epr_defensive]
+  res[, epr_league_offset := .poff + .pdef]
+  res[, c(".poff", ".pdef") := NULL]
+  data.table::setorder(res, -epr)
+  res[]
 }
 
 
@@ -772,12 +870,16 @@ apply_epr_league_offsets <- function(epr_dt, offsets, verbose = FALSE) {
     return(dt[])
   }
   off <- data.table::as.data.table(offsets)
-  needed <- c("league", "offset_off", "offset_def")
-  miss <- setdiff(needed, names(off))
-  if (length(miss)) {
-    cli::cli_abort("offsets missing required columns: {.field {miss}}")
+  if (!"league" %in% names(off)) {
+    cli::cli_abort("offsets missing required column: {.field league}")
   }
-  off <- off[, .(league, .ooff = offset_off, .odef = offset_def)]
+  if (all(c("offset_off", "offset_def") %in% names(off))) {
+    off <- off[, .(league, .ooff = as.numeric(offset_off), .odef = as.numeric(offset_def))]
+  } else if ("offset" %in% names(off)) {
+    off <- off[, .(league, .ooff = 0.5 * as.numeric(offset), .odef = 0.5 * as.numeric(offset))]
+  } else {
+    cli::cli_abort("offsets missing required columns: {.field offset_off}/{.field offset_def} (or {.field offset})")
+  }
   dt <- merge(dt, off, by = "league", all.x = TRUE, sort = FALSE)
   dt[is.na(.ooff), .ooff := 0]
   dt[is.na(.odef), .odef := 0]

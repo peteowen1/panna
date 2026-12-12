@@ -14,6 +14,8 @@ ng_build_ledger(
   lineups = NULL,
   shot_chain = TRUE,
   shot_aftermath = TRUE,
+  penalty_credit = TRUE,
+  red_card_credit = TRUE,
   verbose = TRUE
 )
 }
@@ -64,6 +66,13 @@ rather than 0, so the next toucher no longer inherits it. The chain from 0
 May also be a fit from an earlier build (\code{attr(pay, "shot_aftermath_fit")})
 to price shots with that season's line -- for a single match, whose 20-odd
 shots are too few to fit one.}
+
+\item{penalty_credit}{Route penalty-winning value cleanly to fouled players,
+pool defensive-foul penalty wins, and reprice penalty-spot (88.5, 50.0) kicks
+at \code{PENALTY_XG}. Default \code{TRUE}.}
+
+\item{red_card_credit}{Attribute red-card value swings directly to the sent-off
+player (role \code{red_card}) with exact zero-sum conservation. Default \code{TRUE}.}
 
 \item{verbose}{Print a summary. Default \code{TRUE}.}
 }

@@ -184,6 +184,39 @@ ng_build_adjacency <- function(events, verbose = TRUE) {
                 gap_type_id, gap_player_id, true_possession_change)]
   data.table::setkey(out, match_id, event_id)
 
+  # Attach on-pitch red card events when qualifier_json is present so
+  # ng_build_ledger() and wpa_build_ledger() can attribute red-card blame
+  # directly to the sent-off player without extra caller plumbing.
+  raw_ev <- data.table::as.data.table(events)
+  if ("qualifier_json" %in% names(raw_ev)) {
+    cards <- raw_ev[type_id == 17L]
+    if (nrow(cards) > 0L) {
+      is_red <- vapply(cards$qualifier_json, opta_qualifier_is_red, logical(1))
+      reds <- cards[is_red %in% TRUE]
+      if (nrow(reds) > 0L && "player_id" %in% names(reds)) {
+        pid_chr <- as.character(reds$player_id)
+        reds <- reds[!is.na(pid_chr) & nzchar(trimws(pid_chr))]
+      }
+      if (nrow(reds) > 0L) {
+        sec_v <- if ("second" %in% names(reds)) as.numeric(reds$second) else rep(0, nrow(reds))
+        per_v <- if ("period_id" %in% names(reds)) as.integer(reds$period_id) else rep(1L, nrow(reds))
+        rc_dt <- data.table::data.table(
+          match_id = as.character(reds$match_id),
+          period_id = per_v,
+          card_time = as.numeric(reds$minute) * 60 + sec_v,
+          team_id = as.character(reds$team_id),
+          player_id = as.character(reds$player_id)
+        )
+        rc_dt <- rc_dt[is.finite(card_time)]
+        if (nrow(rc_dt) > 0L) {
+          data.table::setorder(rc_dt, match_id, team_id, player_id, period_id, card_time)
+          rc_dt <- rc_dt[, .SD[1L], by = .(match_id, team_id, player_id)]
+          data.table::setattr(out, "red_cards", rc_dt[])
+        }
+      }
+    }
+  }
+
   if (isTRUE(verbose)) .ng_report_adjacency(out)
 
   out[]
@@ -299,6 +332,7 @@ ng_build_ledger <- function(spadl_with_epv, adj = NULL, fixtures,
                             convention = c("team", "margin"),
                             lineups = NULL, shot_chain = TRUE,
                             shot_aftermath = TRUE, penalty_credit = TRUE,
+                            red_card_credit = TRUE,
                             verbose = TRUE) {
   convention <- match.arg(convention)
   dt <- data.table::as.data.table(spadl_with_epv)
@@ -331,9 +365,10 @@ ng_build_ledger <- function(spadl_with_epv, adj = NULL, fixtures,
   # PENALTY-WINNER CREDIT. Route penalty-winning decision value
   # (PENALTY_XG - epv_before) to the fouled player (penalty winner) and only
   # execution surprise (outcome - PENALTY_XG) to the penalty taker. Exact zero
-  # change to match and team totals: (+d) + (-d) = 0. Runs in goal units only
-  # (skipped when shot_scale is present, i.e. WP-unit ledger).
-  if (isTRUE(penalty_credit) && "epv" %in% names(dt) && !"shot_scale" %in% names(dt)) {
+  # change to match and team totals: (+d) + (-d) = 0. Works in both goal units
+  # (scale = 1) and WP units (scale = shot_scale), and clears winner_id on
+  # defensive-foul penalties even when shot epv is absent.
+  if (isTRUE(penalty_credit)) {
     dt <- .ng_penalty_winner_credit(dt, verbose = verbose)
   }
 
@@ -452,6 +487,13 @@ ng_build_ledger <- function(spadl_with_epv, adj = NULL, fixtures,
 
   if (isTRUE(allocate) && convention == "team") {
     pay <- .ng_credit_terms_team(dt, shares)
+    if (isTRUE(red_card_credit)) {
+      pay <- .ng_red_card_credit(
+        pay, dt, adj = adj,
+        is_wp = "shot_scale" %in% names(dt) || isTRUE(attr(spadl_with_epv, "is_wp_ledger")),
+        verbose = verbose
+      )
+    }
     .ng_assert_double_entry(dt, pay)
     pay <- merge(pay, unique(dt[, .(match_id, home_team_id)]), by = "match_id",
                  all.x = TRUE)
@@ -539,7 +581,7 @@ ng_build_ledger <- function(spadl_with_epv, adj = NULL, fixtures,
   } else rep(FALSE, n)
   is_pen <- d$action_type %chin% "shot" & !og & !is_so &
     (is_pen_flag | is_pen_sit | is_pen_spot) &
-    is.finite(d$epv) & is.finite(d$epv_delta)
+    is.finite(d$epv_delta)
 
   idx <- which(is_pen)
   idx <- idx[idx > 1L]
@@ -553,32 +595,265 @@ ng_build_ledger <- function(spadl_with_epv, adj = NULL, fixtures,
   idx <- idx[same_ctx]
   if (!length(idx)) return(d)
 
+  has_epv <- "epv" %in% names(d)
+  has_scale <- "shot_scale" %in% names(d)
   d[, .pen_def_foul := FALSE]
-  n_won <- 0L; n_def <- 0L
+  n_won <- 0L; n_def <- 0L; n_repriced <- 0L
   for (k in idx) {
-    shift_d <- PENALTY_XG - d$epv[k]
+    scale_k <- if (has_scale) as.numeric(d$shot_scale[k]) else 1
+    can_reprice <- has_epv && is.finite(d$epv[k]) && is.finite(scale_k) && scale_k >= 0
+    shift_d <- if (can_reprice) (PENALTY_XG - d$epv[k]) * scale_k else 0
     same_tm <- d$team_id[k - 1L] == d$team_id[k]
     foul_won <- same_tm && (d$result[k - 1L] %in% "success")
     foul_def <- !same_tm && !(d$result[k - 1L] %in% "success")
     if (foul_won) {
-      d$epv_delta[k - 1L] <- d$epv_delta[k - 1L] + shift_d
-      d$epv[k] <- PENALTY_XG
-      d$epv_delta[k] <- d$epv_delta[k] - shift_d
+      if (can_reprice) {
+        d$epv_delta[k - 1L] <- d$epv_delta[k - 1L] + shift_d
+        d$epv[k] <- PENALTY_XG
+        d$epv_delta[k] <- d$epv_delta[k] - shift_d
+        n_repriced <- n_repriced + 1L
+      }
       n_won <- n_won + 1L
     } else if (foul_def) {
-      d$epv_delta[k - 1L] <- d$epv_delta[k - 1L] - shift_d
       d$.pen_def_foul[k - 1L] <- TRUE
-      d$epv[k] <- PENALTY_XG
-      d$epv_delta[k] <- d$epv_delta[k] - shift_d
+      if (can_reprice) {
+        d$epv_delta[k - 1L] <- d$epv_delta[k - 1L] - shift_d
+        d$epv[k] <- PENALTY_XG
+        d$epv_delta[k] <- d$epv_delta[k] - shift_d
+        n_repriced <- n_repriced + 1L
+      }
       n_def <- n_def + 1L
     }
   }
   if (isTRUE(verbose) && (n_won + n_def) > 0L) {
     cli::cli_alert_info(paste0(
       "Penalty-winner credit: {n_won} fouled-player penalt{?y/ies} routed to winner, ",
-      "{n_def} defensive-foul penalt{?y/ies} pooled; taker priced at PENALTY_XG ({PENALTY_XG})."))
+      "{n_def} defensive-foul penalt{?y/ies} pooled ({n_repriced} repriced at PENALTY_XG = {PENALTY_XG})."))
   }
   d
+}
+
+
+# Expected goal-difference handicap per 90 minutes of playing 10v11.
+# Used in goal-unit net_goals ledger only (WP units already price the red card
+# inside the structural WP model's red_home feature). Transferred strictly
+# within the carded team (player -R, post-red teammates' pool_def +R), so
+# match and team totals conserve identically.
+NG_RED_CARD_GOALS_PER_90 <- 1.0
+
+
+#' Attribute red-card value swing directly to the sent-off player
+#'
+#' Resolves on-pitch red cards from either columns on \code{dt}
+#' (\code{red_card_team_id}, \code{red_card_player_id}, or
+#' \code{attr(dt, "red_card_events")}) or \code{attr(adj, "red_cards")}.
+#'
+#' Two conservation-preserving steps:
+#' 1. Direct transition attribution (both WP and goal units): on the action
+#'    immediately preceding the red card taking effect (\code{aid_prev}), if
+#'    the carded team lost value (\code{team_val < 0}), replace the carded
+#'    team's payment(s) on \code{aid_prev} with a direct \code{"red_card"}
+#'    payment to the sent-off player. If the carded team itself acted on
+#'    \code{aid_prev} (non-shot), any opponent \code{"defender"} turnover
+#'    credit is pooled to \code{"pool_def"}.
+#' 2. Within-team 10v11 goal-handicap transfer (goal units only, when
+#'    \code{!is_wp}): on the first action AFTER the red card (\code{aid_after}),
+#'    books \code{-R} to the sent-off player (\code{role = "red_card"},
+#'    \code{entry = "defence"}) and \code{+R} to the carded team's
+#'    \code{"pool_def"} (\code{entry = "defence"}), where
+#'    \code{R = NG_RED_CARD_GOALS_PER_90 * f_rem}. Both rows cancel to 0 on
+#'    \code{aid_after}, leaving double-entry and team totals exact, while
+#'    \code{ng_spread_pools()} spreads \code{+R} over the 10 remaining
+#'    teammates on the pitch.
+#'
+#' @param pay Payments data.table from \code{.ng_credit_terms_team()}.
+#' @param dt Prepared actions data.table.
+#' @param adj Optional adjacency table (may carry \code{attr(adj, "red_cards")}).
+#' @param is_wp Logical: \code{TRUE} when running in WP units (skips goal-unit
+#'   handicap transfer because structural WP already prices the red card).
+#' @param verbose Print a summary.
+#' @return Updated payments data.table conserving exact double entry.
+#' @keywords internal
+.ng_red_card_credit <- function(pay, dt, adj = NULL, is_wp = FALSE, verbose = TRUE) {
+  d <- data.table::as.data.table(dt)
+  data.table::setorder(d, match_id, action_id)
+  if (nrow(d) < 2L) return(pay)
+
+  # Collect red-card records keyed to the FIRST action at/after the dismissal:
+  # (match_id, idx_after, red_team_id, red_player_id, red_period_id, red_time)
+  rc_list <- list()
+  ev_attr <- attr(d, "red_card_events")
+  if (!is.null(ev_attr) && is.data.frame(ev_attr) && nrow(ev_attr) > 0L &&
+      all(c("match_id", "action_id", "red_team_id", "red_player_id") %in% names(ev_attr))) {
+    ea <- data.table::as.data.table(ev_attr)
+    ea <- ea[!is.na(red_player_id) & nzchar(trimws(as.character(red_player_id))) &
+             !is.na(red_team_id) & nzchar(trimws(as.character(red_team_id)))]
+    if (nrow(ea) > 0L) {
+      d[, .row_idx := .I]
+      ea_m <- merge(ea, d[, .(match_id, action_id, .row_idx,
+                              .per = if ("period_id" %in% names(d)) period_id else 1L,
+                              .tsec = if ("time_seconds" %in% names(d)) as.numeric(time_seconds) else NA_real_)],
+                    by = c("match_id", "action_id"), all.x = FALSE)
+      d[, .row_idx := NULL]
+      if (nrow(ea_m) > 0L) {
+        rc_list[[1L]] <- data.table::data.table(
+          match_id = as.character(ea_m$match_id),
+          idx_after = as.integer(ea_m$.row_idx),
+          red_team_id = as.character(ea_m$red_team_id),
+          red_player_id = as.character(ea_m$red_player_id),
+          red_period_id = if ("red_period_id" %in% names(ea_m)) as.integer(ea_m$red_period_id) else as.integer(ea_m$.per),
+          red_time = if ("red_time_seconds" %in% names(ea_m)) as.numeric(ea_m$red_time_seconds) else as.numeric(ea_m$.tsec)
+        )
+      }
+    }
+  } else if (all(c("red_card_team_id", "red_card_player_id") %in% names(d))) {
+    hits <- which(!is.na(d$red_card_player_id) & nzchar(trimws(as.character(d$red_card_player_id))) &
+                  !is.na(d$red_card_team_id) & nzchar(trimws(as.character(d$red_card_team_id))))
+    if (length(hits) > 0L) {
+      rows_exp <- lapply(hits, function(idx_i) {
+        tms <- strsplit(as.character(d$red_card_team_id[idx_i]), ";", fixed = TRUE)[[1L]]
+        pls <- strsplit(as.character(d$red_card_player_id[idx_i]), ";", fixed = TRUE)[[1L]]
+        k_n <- min(length(tms), length(pls))
+        data.table::data.table(
+          match_id = rep(as.character(d$match_id[idx_i]), k_n),
+          idx_after = rep(as.integer(idx_i), k_n),
+          red_team_id = tms[seq_len(k_n)],
+          red_player_id = pls[seq_len(k_n)],
+          red_period_id = rep(if ("period_id" %in% names(d)) as.integer(d$period_id[idx_i]) else 1L, k_n),
+          red_time = rep(if ("time_seconds" %in% names(d)) as.numeric(d$time_seconds[idx_i]) else NA_real_, k_n)
+        )
+      })
+      rc_list[[1L]] <- data.table::rbindlist(rows_exp)
+    }
+  } else if (!is.null(adj) && !is.null(attr(adj, "red_cards")) &&
+             all(c("time_seconds") %in% names(d))) {
+    rc_raw <- data.table::as.data.table(attr(adj, "red_cards"))
+    rc_raw <- rc_raw[match_id %chin% unique(d$match_id)]
+    if (nrow(rc_raw) > 0L) {
+      has_per <- "period_id" %in% names(d) && "period_id" %in% names(rc_raw)
+      d_tsec <- as.numeric(d$time_seconds)
+      d_per <- if (has_per) as.integer(d$period_id) else rep(1L, nrow(d))
+      m_split <- split(seq_len(nrow(d)), d$match_id)
+      found <- vector("list", nrow(rc_raw))
+      for (i in seq_len(nrow(rc_raw))) {
+        m <- rc_raw$match_id[i]
+        m_rows <- m_split[[m]]
+        if (is.null(m_rows) || !length(m_rows)) next
+        r_per <- if (has_per) as.integer(rc_raw$period_id[i]) else 1L
+        r_t <- as.numeric(rc_raw$card_time[i])
+        ok <- if (has_per) {
+          (d_per[m_rows] > r_per) | (d_per[m_rows] == r_per & d_tsec[m_rows] >= r_t)
+        } else {
+          d_tsec[m_rows] >= r_t
+        }
+        hit <- which(ok)
+        if (!length(hit)) next
+        found[[i]] <- data.table::data.table(
+          match_id = m,
+          idx_after = as.integer(m_rows[hit[1L]]),
+          red_team_id = as.character(rc_raw$team_id[i]),
+          red_player_id = as.character(rc_raw$player_id[i]),
+          red_period_id = r_per,
+          red_time = r_t
+        )
+      }
+      rc_list[[1L]] <- data.table::rbindlist(found)
+    }
+  }
+
+  if (!length(rc_list)) return(pay)
+  rc <- data.table::rbindlist(rc_list)
+  rc <- rc[!is.na(red_player_id) & nzchar(trimws(red_player_id)) &
+           !is.na(red_team_id) & nzchar(trimws(red_team_id))]
+  if (!nrow(rc)) return(pay)
+
+  p <- data.table::copy(data.table::as.data.table(pay))
+  add_rows <- list()
+  drop_idx <- integer(0)
+  n_direct <- 0L
+  n_handicap <- 0L
+
+  # Step 1: Direct transition blame on action immediately preceding idx_after
+  rc_prev_groups <- rc[, .(players = list(unique(red_player_id))), by = .(match_id, idx_after, red_team_id)]
+  for (g in seq_len(nrow(rc_prev_groups))) {
+    m <- rc_prev_groups$match_id[g]
+    k <- rc_prev_groups$idx_after[g]
+    rtm <- rc_prev_groups$red_team_id[g]
+    pls <- rc_prev_groups$players[[g]]
+    if (k <= 1L || d$match_id[k - 1L] != m) next
+    aid_prev <- d$action_id[k - 1L]
+    act_tm <- d$team_id[k - 1L]
+    act_type <- d$action_type[k - 1L]
+
+    sel_c <- which(p$match_id == m & p$action_id == aid_prev & p$team_id == rtm)
+    if (!length(sel_c)) next
+    team_val <- sum(p$value_own[sel_c], na.rm = TRUE)
+    if (!is.finite(team_val) || team_val >= 0) next
+
+    # Replace carded team's payment rows on aid_prev with direct red_card blame
+    orig_entry <- p$entry[sel_c[1L]]
+    drop_idx <- c(drop_idx, sel_c)
+    share_val <- team_val / length(pls)
+    for (pl in pls) {
+      add_rows[[length(add_rows) + 1L]] <- data.table::data.table(
+        match_id = m, action_id = aid_prev, player_id = pl, team_id = rtm,
+        role = "red_card", entry = orig_entry, play_type = "red_card",
+        value_own = share_val
+      )
+    }
+    n_direct <- n_direct + length(pls)
+
+    # If the carded team itself acted on aid_prev (non-shot), prevent a random
+    # opponent restart-taker from claiming solo "defender" turnover credit.
+    if (identical(act_tm, rtm) && !(act_type %chin% "shot")) {
+      sel_opp_def <- which(p$match_id == m & p$action_id == aid_prev &
+                           p$team_id != rtm & p$role == "defender")
+      if (length(sel_opp_def)) {
+        p[sel_opp_def, `:=`(player_id = NA_character_, role = "pool_def")]
+      }
+    }
+  }
+
+  # Step 2: Goal-unit within-team 10v11 handicap transfer on aid_after
+  if (!isTRUE(is_wp)) {
+    for (i in seq_len(nrow(rc))) {
+      m <- rc$match_id[i]
+      k <- rc$idx_after[i]
+      rtm <- rc$red_team_id[i]
+      rpl <- rc$red_player_id[i]
+      rper <- rc$red_period_id[i]
+      rt <- rc$red_time[i]
+      if (!is.finite(rt)) next
+      end_sec <- if (!is.na(rper) && rper %in% c(3L, 4L)) EXTRA_TIME_SECONDS else REGULATION_SECONDS
+      f_rem <- pmax(0, pmin(1, (end_sec - rt) / REGULATION_SECONDS))
+      R_val <- NG_RED_CARD_GOALS_PER_90 * f_rem
+      if (R_val <= 1e-9) next
+      aid_after <- d$action_id[k]
+      add_rows[[length(add_rows) + 1L]] <- data.table::data.table(
+        match_id = c(m, m),
+        action_id = c(aid_after, aid_after),
+        player_id = c(rpl, NA_character_),
+        team_id = c(rtm, rtm),
+        role = c("red_card", "pool_def"),
+        entry = c("defence", "defence"),
+        play_type = c("red_card", "red_card"),
+        value_own = c(-R_val, R_val)
+      )
+      n_handicap <- n_handicap + 1L
+    }
+  }
+
+  if (length(drop_idx)) p <- p[-unique(drop_idx)]
+  if (length(add_rows)) {
+    p <- data.table::rbindlist(c(list(p), add_rows), use.names = TRUE)
+  }
+  if (isTRUE(verbose) && (n_direct > 0L || n_handicap > 0L)) {
+    cli::cli_alert_info(paste0(
+      "Red-card attribution: {n_direct} dismissal transition{?s} attributed directly to sent-off player",
+      if (n_handicap > 0L) "; {n_handicap} within-team 10v11 goal-handicap transfer{?s} applied" else "",
+      "."))
+  }
+  p[]
 }
 
 
@@ -1188,7 +1463,7 @@ ng_spread_pools <- function(pay, actions, lineups, dacts_share = 0.5, keeper_poo
   # Palace saves that fell to Brighton rebound goals, and the tilt gave
   # Vuskovic about a quarter of it for his tackles and interceptions. Its own
   # half value keeps it in separate buckets, so the tilt below skips it.
-  pools[half == "credit" & no_tilt %in% TRUE, half := "credit_flat"]
+  pools[half == "credit" & (no_tilt %in% TRUE | play_type %chin% "red_card"), half := "credit_flat"]
   buck <- pools[, .(value_home = sum(value_home), value_own = sum(value_own)),
                 by = .(match_id, team_id, role, entry, half, zone, period_id, mbin,
                        stint_min)]

@@ -22,6 +22,7 @@
     role == "shooter",                                        "Own goals & shots with no xGOT",
     role == "receiver",                                       "Receiving a pass",
     role == "stopper_rebound",                                "Keeper: rebound after a save",
+    role == "red_card",                                       "Red cards",
     role == "defender" & play_type == "shot",                 "Stopping shots",
     role == "defender" & play_type == "pass",                 "Cutting out passes",
     role == "defender",                                       "Defending other actions",
