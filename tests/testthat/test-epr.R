@@ -193,3 +193,31 @@ test_that("calculate_epr_regression defaults match the published EPR (no tier in
   expect_false(eval(defaults$tier_interaction))
   expect_null(eval(defaults$league_offsets))
 })
+
+
+test_that("build_epr_from_net_goals centres ng_offensive/ng_defensive with true half-life", {
+  skip_if_not_installed("glmnet")
+  skip_if_not_installed("Matrix")
+  set.seed(101)
+  n_m <- 40L
+  dates <- as.Date("2025-01-01") + seq_len(n_m) * 4L
+  players <- c("g1", "g2", "d1", "d2", "f1", "f2")
+  pos_map <- c(g1 = "Goalkeeper", g2 = "Goalkeeper", d1 = "Defender", d2 = "Defender",
+               f1 = "Striker", f2 = "Striker")
+  gl <- data.table::rbindlist(lapply(seq_len(n_m), function(i) {
+    data.table::data.table(
+      match_id = sprintf("m%02d", i), match_date = dates[i],
+      league = "ENG", season = "2024-2025",
+      player_id = players, player_name = players,
+      position = unname(pos_map[players]),
+      total_minutes = 90,
+      ng_offensive = c(-0.05, -0.04, 0.02, -0.02, 0.25, 0.05) + stats::rnorm(6, 0, 0.02),
+      ng_defensive = c(0.12, -0.08, 0.10, -0.06, -0.02, -0.02) + stats::rnorm(6, 0, 0.02)
+    )
+  }))
+  res <- build_epr_from_net_goals(gl, ref_date = as.Date("2025-08-01"), half_life = 300)
+  expect_equal(nrow(res), 6L)
+  expect_gt(res[player_id == "g1", epr_defensive], res[player_id == "g2", epr_defensive])
+  expect_gt(res[player_id == "f1", epr_offensive], res[player_id == "f2", epr_offensive])
+  expect_gt(res[player_id == "d1", epr_defensive], res[player_id == "d2", epr_defensive])
+})

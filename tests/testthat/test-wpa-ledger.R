@@ -103,12 +103,63 @@ test_that("an action with no WPA is refused", {
                "no WPA")
 })
 
-test_that("xGOT and an old epv_delta on the actions change nothing (goals-unit rules stay off)", {
+test_that("an old epv_delta on actions is ignored while WP-unit xGOT prices keeper saves and goals cleanly", {
   base <- wpa_build_ledger(wpa_fx_actions(), wpa_fx_wp(), wpa_fx_fixtures(), wpa_fx_lineup(), verbose = FALSE)
-  a <- wpa_fx_actions(); a$xgot <- c(NA, NA, NA, 0.6); a$epv <- c(0.1, 0.2, 0.3, 0.4); a$epv_delta <- 9
-  alt <- wpa_build_ledger(a, wpa_fx_wp(), wpa_fx_fixtures(), wpa_fx_lineup(), verbose = FALSE)
-  data.table::setorder(base, player_id); data.table::setorder(alt, player_id)
-  expect_equal(alt$wpa_neutral, base$wpa_neutral, tolerance = 1e-12)
+  # Old goal-unit epv_delta alone (no xgot) must be ignored completely.
+  a0 <- wpa_fx_actions(); a0$epv_delta <- 9
+  alt0 <- wpa_build_ledger(a0, wpa_fx_wp(), wpa_fx_fixtures(), wpa_fx_lineup(), verbose = FALSE)
+  data.table::setorder(base, player_id); data.table::setorder(alt0, player_id)
+  expect_equal(alt0$wpa_neutral, base$wpa_neutral, tolerance = 1e-12)
+
+  # Now give A a named Goalkeeper (a11) and provide xG (epv), xGOT, and wp_goal_value
+  # on action 4 (h3 scores a goal: xG = 0.40, xGOT = 0.60, L = 0.50, wpa = +0.30).
+  # Hand-calculated WP-unit split:
+  #   strike = (0.60 - 0.40) * 0.50 = +0.10  -> h3 shot_strike = +0.09, H pool_off = +0.01
+  #   finish = 0.30 - 0.10 = +0.20           -> h3 shot_finish = +0.18, H pool_off = +0.02
+  #   defence on finish (-0.20): a11 (GK) takes -0.20 * 0.70 = -0.14 (wpa_won),
+  #                              A pool_def takes -0.20 * 0.30 = -0.06, plus -strike = -0.10.
+  lu <- wpa_fx_lineup()
+  lu$position <- rep(c("Goalkeeper", rep("Midfielder", 10)), 2)
+  # Put keeper at h11 / a11
+  lu$position <- ifelse(lu$player_id %in% c("h11", "a11"), "Goalkeeper", "Midfielder")
+  a <- wpa_fx_actions(); a$xgot <- c(NA, NA, NA, 0.60); a$epv <- c(NA, NA, NA, 0.40)
+  w <- wpa_fx_wp(); w$wp_goal_value <- c(0.50, 0.50, 0.50, 0.50)
+  pg <- wpa_build_ledger(a, w, wpa_fx_fixtures(), lu, verbose = FALSE)
+  expect_equal(pg[player_id == "h3", wpa_shot_strike], 0.09, tolerance = 1e-12)
+  expect_equal(pg[player_id == "h3", wpa_shot_finish], 0.18, tolerance = 1e-12)
+  expect_equal(pg[player_id == "a11", wpa_won], -0.14, tolerance = 1e-12)
+  expect_equal(pg[, sum(wpa_neutral), by = team_id][order(team_id), V1], c(-0.5, 0.5), tolerance = 1e-12)
+  expect_equal(pg$wpa_own + pg$wpa_won + pg$wpa_shared, pg$wpa_neutral, tolerance = 1e-12)
+})
+
+test_that("keeper nets zero shot-stopping WPA when goals conceded equal xGOT faced", {
+  # Two shots in one 1-0 match (L = 0.50, xG = 0.20, xGOT = 0.50 on both):
+  #   action 1: h1 shot SAVED by a11 (action 2 = keeper_save, wpa = 0)
+  #     shot wpa = -0.20 * 0.50 = -0.10; strike = (0.50 - 0.20) * 0.50 = +0.15;
+  #     finish = -0.10 - 0.15 = -0.25 -> a11 gets +0.25 * 0.70 = +0.175
+  #   action 3: h2 shot GOAL vs a11
+  #     shot wpa = +0.80 * 0.50 = +0.40; strike = +0.15; finish = +0.25 -> a11 gets -0.25 * 0.70 = -0.175
+  #   action 4: h3 pass wpa = +0.16 so home total = -0.10 + 0 + 0.40 + 0.16 = +0.46 = 1 - 0.54.
+  # Sum of a11's shot-stopping wpa_won = +0.175 - 0.175 = 0.000000!
+  act <- data.frame(
+    match_id = "m1", action_id = 1:4,
+    team_id = c("H", "A", "H", "H"), player_id = c("h1", "a11", "h2", "h3"),
+    action_type = c("shot", "keeper_save", "shot", "pass"),
+    result = c("fail", "success", "success", "success"),
+    period_id = 1L, time_seconds = c(10, 11, 30, 40),
+    epv = c(0.20, NA, 0.20, NA), xgot = c(0.50, NA, 0.50, NA),
+    stringsAsFactors = FALSE
+  )
+  wp <- data.frame(
+    match_id = "m1", action_id = 1:4, team_id = c("H", "A", "H", "H"),
+    wp = c(0.54, 0.56, 0.44, 0.84), wpa = c(-0.10, 0.00, 0.40, 0.16),
+    wp_goal_value = c(0.50, 0.50, 0.50, 0.50), stringsAsFactors = FALSE
+  )
+  lu <- wpa_fx_lineup()
+  lu$position <- ifelse(lu$player_id %in% c("h11", "a11"), "Goalkeeper", "Midfielder")
+  pg <- wpa_build_ledger(act, wp, wpa_fx_fixtures(), lu, verbose = FALSE)
+  expect_equal(pg[player_id == "a11", wpa_won], 0, tolerance = 1e-12)
+  expect_equal(pg[, sum(wpa_neutral), by = team_id][order(team_id), V1], c(-0.5, 0.5), tolerance = 1e-12)
 })
 
 test_that("add_wp_vars(centre = FALSE) keeps the raw change; the default still centres", {

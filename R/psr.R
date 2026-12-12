@@ -1300,7 +1300,8 @@ calculate_psr_components <- function(skills, coef_df, osr_coef_df, dsr_coef_df,
 calculate_psv <- function(player_match_stats, coef_df, min_adjust = TRUE,
                            center = TRUE, exclude_efficiency = TRUE,
                            scale_to_minutes = FALSE, reliability = NULL,
-                           center_weights = c("none", "minutes")) {
+                           center_weights = c("none", "minutes"),
+                           z_cap = 6) {
   center_weights <- match.arg(center_weights)
   dt <- data.table::as.data.table(player_match_stats)
 
@@ -1372,6 +1373,12 @@ calculate_psv <- function(player_match_stats, coef_df, min_adjust = TRUE,
     sds <- coef_df$sd
     sds[sds == 0 | is.na(sds)] <- 1
     mat <- sweep(mat, 2, sds, "/")
+    # Winsorize standardized single-match z-scores so ultra-sparse binary
+    # events with tiny team-sum sd (e.g. last_man_tackle_p90, sd = 0.0124 ->
+    # +161 SDs on 2 tackles) cannot explode a single game's PSV by +3 goals.
+    if (!is.null(z_cap) && is.finite(z_cap) && z_cap > 0) {
+      mat <- pmax(pmin(mat, z_cap), -z_cap)
+    }
   }
 
   # Reliability shrinkage (LIVE-PSV-UNBLOCK D1 v2): multiply each
@@ -1501,26 +1508,30 @@ calculate_psv_components <- function(player_match_stats, coef_df, osr_coef_df,
                                       center = TRUE, scale_to_minutes = FALSE,
                                       exclude_efficiency = TRUE,
                                       reliability = NULL,
-                                      center_weights = c("none", "minutes")) {
+                                      center_weights = c("none", "minutes"),
+                                      z_cap = 6) {
   center_weights <- match.arg(center_weights)
   psv_result <- calculate_psv(player_match_stats, coef_df,
                                min_adjust = min_adjust, center = center,
                                scale_to_minutes = scale_to_minutes,
                                exclude_efficiency = exclude_efficiency,
                                reliability = reliability,
-                               center_weights = center_weights)
+                               center_weights = center_weights,
+                               z_cap = z_cap)
   osv_result <- calculate_psv(player_match_stats, osr_coef_df,
                                min_adjust = min_adjust, center = center,
                                scale_to_minutes = scale_to_minutes,
                                exclude_efficiency = exclude_efficiency,
                                reliability = reliability,
-                               center_weights = center_weights)
+                               center_weights = center_weights,
+                               z_cap = z_cap)
   dsv_result <- calculate_psv(player_match_stats, dsr_coef_df,
                                min_adjust = min_adjust, center = center,
                                scale_to_minutes = scale_to_minutes,
                                exclude_efficiency = exclude_efficiency,
                                reliability = reliability,
-                               center_weights = center_weights)
+                               center_weights = center_weights,
+                               z_cap = z_cap)
 
   # Additive shift so osv + dsv = psv. This is a per-row algebraic identity
   # (delta is defined FROM the three already-computed psv columns), so it
@@ -2391,7 +2402,8 @@ compute_player_psv <- function(player_match_stats, min_adjust = TRUE,
                                 center_weights = c("none", "minutes"),
                                 is_gk = NULL,
                                 .pos_grp_override = NULL,
-                                role_override = NULL) {
+                                role_override = NULL,
+                                z_cap = 6) {
   target <- match.arg(target)
   center_weights <- match.arg(center_weights)
   dt <- data.table::as.data.table(player_match_stats)
@@ -2483,7 +2495,7 @@ compute_player_psv <- function(player_match_stats, min_adjust = TRUE,
       if (is.null(sp$osr) || is.null(sp$dsr)) {
         res <- calculate_psv(sub, margin, min_adjust = min_adjust, center = center,
           scale_to_minutes = scale_to_minutes, exclude_efficiency = exclude_efficiency,
-          reliability = rel, center_weights = center_weights)
+          reliability = rel, center_weights = center_weights, z_cap = z_cap)
         return(.gk_fill_components(res, osr_empty = is.null(sp$osr), total = "psv", o = "osv", d = "dsv"))
       }
       osr <- sp$osr; dsr <- sp$dsr
@@ -2495,12 +2507,12 @@ compute_player_psv <- function(player_match_stats, min_adjust = TRUE,
       calculate_psv_components(sub, margin, osr, dsr, min_adjust = min_adjust,
         center = center, scale_to_minutes = scale_to_minutes,
         exclude_efficiency = exclude_efficiency, reliability = rel,
-        center_weights = center_weights)
+        center_weights = center_weights, z_cap = z_cap)
     } else {
       cli::cli_inform("OSR/DSR coefficient files not found -- computing PSV only")
       calculate_psv(sub, margin, min_adjust = min_adjust, center = center,
         scale_to_minutes = scale_to_minutes, exclude_efficiency = exclude_efficiency,
-        reliability = rel, center_weights = center_weights)
+        reliability = rel, center_weights = center_weights, z_cap = z_cap)
     }
   }
 
@@ -3854,6 +3866,11 @@ player_psr <- function(date = NULL, player = NULL, n = 50,
 #' @param coverage_min Minimum `coverage_col` value to keep. Default 5 touches
 #'   per 90 against a population mean of ~57: generous enough that no real
 #'   footballer is excluded, strict enough to reject an empty record.
+#' @param min_prior_minutes Minimum minutes-equivalent empirical Bayes shrinkage
+#'   prior `k` applied toward the minutes-weighted mean. Default `900` (10 full
+#'   matches), ensuring 200-500 minute cameos cannot dominate `career_spm` when
+#'   talent-minutes selection bias masks within-player variance in the decile
+#'   regression. Set to `0` to rely strictly on the empirical decile OLS slope.
 #' @return data.table(player_id, spmr, ospmr, dspmr, total_minutes, n_seasons,
 #'   ref_season, sign_convention). `dspmr` is positive=good, inherited from
 #'   `defense_spm` (trained on 05_spm.R's flipped column) — verified empirically,
@@ -3862,7 +3879,7 @@ player_psr <- function(date = NULL, player = NULL, n = 50,
 #' @noRd
 fit_spmr <- function(seasonal_spm, ref_season = NULL, halflife_seasons = 1,
                      min_minutes = 90, coverage_col = "touches_p90",
-                     coverage_min = 5) {
+                     coverage_min = 5, min_prior_minutes = 900) {
   dt <- data.table::as.data.table(seasonal_spm)
   need <- c("player_id", "season_end_year", "offense_spm", "defense_spm",
             "spm", "total_minutes")
@@ -3942,18 +3959,28 @@ fit_spmr <- function(seasonal_spm, ref_season = NULL, halflife_seasons = 1,
   # component dominates the pooled statistic. Check the defensive half separately.
   shrink_col <- function(v, mins) {
     m0 <- sum(v * mins) / sum(mins)
+    k_emp <- 0
     q <- stats::quantile(mins, 0:10 / 10)
     dec <- cut(mins, unique(q), include.lowest = TRUE, labels = FALSE)
     agg <- data.table::data.table(v = v, mins = mins, dec = dec)[
       !is.na(dec), .(vr = stats::var(v), md = stats::median(mins)), by = dec]
     agg <- agg[is.finite(vr) & md > 0]
-    if (nrow(agg) < 4) return(v)
-    fit <- stats::lm(vr ~ I(1 / md), data = agg)
-    s2_between <- unname(stats::coef(fit)[1])
-    s2_within  <- unname(stats::coef(fit)[2])
-    if (!is.finite(s2_between) || !is.finite(s2_within) ||
-        s2_between <= 0 || s2_within <= 0) return(v)
-    k <- s2_within / s2_between
+    if (nrow(agg) >= 4) {
+      fit <- stats::lm(vr ~ I(1 / md), data = agg)
+      s2_between <- unname(stats::coef(fit)[1])
+      s2_within  <- unname(stats::coef(fit)[2])
+      if (is.finite(s2_between) && is.finite(s2_within) &&
+          s2_between > 0 && s2_within > 0) {
+        k_emp <- s2_within / s2_between
+      }
+    }
+    # Floor k at min_prior_minutes so selection bias in minutes vs talent
+    # variance (where decile-1/decile-10 sd < 1 for spmr/ospmr) never leaves
+    # 200-500 min cameos completely unshrunk at the top of career_spm.
+    k_floor <- if (is.numeric(min_prior_minutes) && length(min_prior_minutes) == 1L &&
+                   is.finite(min_prior_minutes) && min_prior_minutes > 0) min_prior_minutes else 0
+    k <- max(k_emp, k_floor)
+    if (k <= 0) return(v)
     (v * mins + m0 * k) / (mins + k)
   }
   out <- data.table::copy(raw)

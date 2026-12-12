@@ -93,3 +93,63 @@ test_that("player bucket matches the website's twin on known ids", {
                    c(205969L, 498678L, 97L, 0L))
   expect_true(all(.ng_player_bucket(c("zzzzzzzzzzzzzzzzzzzzzzzzz", "5ilkkfbsss0bxd6ttdlqg0uz9")) < 1000003L))
 })
+
+
+test_that(".ng_breakdown_baselines computes position and ALL baselines with full-match denominators", {
+  bd <- data.table::data.table(
+    match_id  = c("m1", "m1", "m2", "m1", "m1"),
+    player_id = c("p1", "p1", "p1", "p2", "p2"),
+    category  = c("Passing", "Shooting: placement (xG to xGOT)", "Passing", "Passing", "Stopping shots"),
+    value     = c(0.10, 0.20, 0.06, 0.02, 0.08)
+  )
+  gl <- data.table::data.table(
+    match_id = c("m1", "m2", "m1"),
+    player_id = c("p1", "p1", "p2"),
+    pos_grp = c("FWD", "FWD", "GK"),
+    total_minutes = c(90, 45, 90)
+  )
+  bl <- .ng_breakdown_baselines(bd, gl)
+  expect_true(all(c("FWD", "GK", "ALL") %in% bl$position))
+  # FWD has 2 games (135 min): Passing sum 0.16 -> per_game 0.08, Shooting sum 0.20 -> per_game 0.10
+  expect_equal(bl[position == "FWD" & category == "Passing", per_game], 0.08, tolerance = 1e-5)
+  expect_equal(bl[position == "FWD" & category == "Shooting: placement (xG to xGOT)", per_game], 0.10, tolerance = 1e-5)
+  expect_equal(bl[position == "FWD", sum(per_game)], 0.18, tolerance = 1e-5)
+  # ALL has 3 games (225 min): total value 0.46 -> sum(per_game) = 0.46 / 3
+  expect_equal(bl[position == "ALL", sum(per_game)], 0.46 / 3, tolerance = 1e-4)
+})
+
+test_that(".wpa_breakdown, .wpa_breakdown_players, and .wpa_breakdown_baselines conserve wpa_neutral", {
+  act <- data.frame(
+    match_id = "m1", action_id = 1:4,
+    team_id = c("H", "A", "H", "H"), player_id = c("h1", "a1", "h2", "h3"),
+    action_type = c("pass", "pass", "pass", "shot"),
+    result = rep("success", 4), period_id = 1L, time_seconds = c(10, 20, 30, 40),
+    stringsAsFactors = FALSE
+  )
+  wp <- data.frame(
+    match_id = "m1", action_id = 1:4, team_id = c("H", "A", "H", "H"),
+    wp = c(0.54, 0.40, 0.62, 0.70), wpa = c(0.10, 0.04, 0.10, 0.30),
+    stringsAsFactors = FALSE
+  )
+  fx <- data.frame(match_id = "m1", home_team_id = "H", away_team_id = "A",
+                   home_score = 1, away_score = 0, stringsAsFactors = FALSE)
+  lu <- data.frame(
+    match_id = "m1", player_id = c(paste0("h", 1:11), paste0("a", 1:11)),
+    team_id = rep(c("H", "A"), each = 11),
+    player_name = c(paste0("Home ", 1:11), paste0("Away ", 1:11)),
+    position = rep(c("Goalkeeper", rep("Defender", 4), rep("Midfielder", 4), rep("Striker", 2)), 2),
+    match_date = "2026-01-01", is_starter = TRUE, minutes_played = 90,
+    sub_on_minute = 0, sub_off_minute = 0, competition = "ENG", season = "2025-2026",
+    stringsAsFactors = FALSE
+  )
+  pg <- wpa_build_ledger(act, wp, fx, lu, keep_payments = TRUE, verbose = FALSE)
+  pay <- attr(pg, "payments")
+  bd <- .wpa_breakdown(pay, pg, pg)
+  pl <- .wpa_breakdown_players(bd)
+  expect_equal(pl[, sum(value), by = player_id][pg, on = "player_id", max(abs(V1 - wpa_neutral))], 0, tolerance = 1e-10)
+  gl <- data.table::data.table(match_id = pg$match_id, player_id = pg$player_id,
+                               position = lu$position[match(pg$player_id, lu$player_id)],
+                               total_minutes = pg$minutes_played)
+  bl <- .wpa_breakdown_baselines(bd, gl)
+  expect_true(all(c("GK", "DEF", "MID", "FWD", "ALL") %in% bl$position))
+})

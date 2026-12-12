@@ -178,6 +178,10 @@ for (league in LEAGUES) {
       if ("original_event_id" %in% names(action_wpa_dt)) {
         data.table::setnames(action_wpa_dt, "original_event_id", "event_id")
       }
+      if (!"event_id" %in% names(action_wpa_dt)) {
+        stop(sprintf("action_wpa for %s %s is missing event_id (original_event_id dropped upstream)",
+                     league, season), call. = FALSE)
+      }
       arrow::write_parquet(action_wpa_dt, action_wpa_file)
       cli_alert_info("    action_wpa written: {action_wpa_file} ({nrow(action_wpa_dt)} rows)")
       rm(action_wpa_dt)

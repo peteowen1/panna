@@ -165,11 +165,11 @@ if (EPR_SOURCE == "net_goals") {
       format(n_have, big.mark = ","), format(nrow(gl), big.mark = ","),
       100 * n_have / nrow(gl)))
   }
-  ## Centre by the player's MODAL position, never the first row seen: game_logs
-  ## carries a position per player-MATCH, so taking the first gives whichever
+  ## Centre by the player's MODAL non-Substitute position, never the first row seen:
+  ## game_logs carries a position per player-MATCH, so taking the first gives whichever
   ## slot he happened to fill that day.
-  posmap <- gl[!is.na(position), .N, by = .(player_id, position)]
-  setorder(posmap, player_id, -N)
+  posmap <- gl[!is.na(position) & !position %in% c("Substitute", ""), .N, by = .(player_id, position)]
+  setorder(posmap, player_id, -N, position)
   posmap <- posmap[, .SD[1], by = player_id][, .(player_id, position)]
   gl <- gl[!is.na(net_goals),
            .(player_id, player_name, match_id, match_date, league, season,
@@ -425,11 +425,12 @@ if (force_full_epr) {
 }
 
 ## --- 5. Run calculate_epr_regression() at each snapshot ---
-## Decay 900 was chosen by held-out MSE search in build_epr_regression.R.
-## All decays produced near-identical MSE so this is robust.
-DECAY <- 900L
+## Note: weight is exp(-days_since / DECAY), so true half-life is DECAY * ln(2).
+## Legacy EPV uses DECAY = 900 (623.8d half-life); net_goals uses DECAY = 433
+## (~300d true half-life).
+DECAY <- if (EPR_SOURCE == "net_goals") 433L else 900L
 PRIOR_STRENGTH <- 5
-ALPHA <- 0   # pure ridge — keeps all players, no zeroing
+ALPHA <- 0   # pure ridge (keeps all players, no zeroing)
 
 t0 <- Sys.time()
 all_snaps <- vector("list", length(snapshots))

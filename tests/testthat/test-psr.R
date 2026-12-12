@@ -2157,7 +2157,7 @@ test_that("fit_spmr's shrinkage pulls low-minute players toward the mean", {
   sspm <- data.table::data.table(
     player_id = paste0("p", seq_len(n)), season_end_year = 2026L,
     offense_spm = 0, defense_spm = obs, spm = obs, total_minutes = mins)
-  out <- fit_spmr(sspm, min_minutes = 90)
+  out <- fit_spmr(sspm, min_minutes = 90, min_prior_minutes = 0)
   data.table::setkey(out, player_id)
   got <- out[paste0("p", seq_len(n))]$spmr
   m0  <- sum(obs * mins) / sum(mins)
@@ -2175,10 +2175,10 @@ test_that("fit_spmr's shrinkage pulls low-minute players toward the mean", {
   expect_gt(stats::cor(got, talent), stats::cor(obs, talent))
 })
 
-test_that("fit_spmr leaves values ALONE when variance is minutes-independent", {
+test_that("fit_spmr leaves values ALONE when variance is minutes-independent and min_prior_minutes = 0", {
   # No 1/minutes structure to exploit, so the regression should find no
-  # within-player variance and shrink_col() must return the input untouched.
-  # A version that shrank anyway would quietly flatten real spread.
+  # within-player variance and shrink_col() must return the input untouched
+  # when the floor is disabled (min_prior_minutes = 0).
   set.seed(7)
   n <- 400L
   mins <- round(exp(seq(log(120), log(3400), length.out = n)))
@@ -2186,9 +2186,36 @@ test_that("fit_spmr leaves values ALONE when variance is minutes-independent", {
   sspm <- data.table::data.table(
     player_id = paste0("p", seq_len(n)), season_end_year = 2026L,
     offense_spm = 0, defense_spm = obs, spm = obs, total_minutes = mins)
-  out <- fit_spmr(sspm, min_minutes = 90)
+  out <- fit_spmr(sspm, min_minutes = 90, min_prior_minutes = 0)
   data.table::setkey(out, player_id)
   expect_equal(out[paste0("p", seq_len(n))]$spmr, obs, tolerance = 1e-8)
+})
+
+test_that("fit_spmr default min_prior_minutes shrinks low-minute cameos below full-season stars", {
+  # Even when decile variance is flat/selection-biased (s2_within <= 0),
+  # default min_prior_minutes = 900 pulls 250-min cameos strongly toward m0
+  # while barely moving 20,000-min veterans.
+  set.seed(11)
+  n <- 200L
+  base <- data.table::data.table(
+    player_id = paste0("bg", seq_len(n)), season_end_year = 2026L,
+    offense_spm = stats::rnorm(n, 0, 0.04),
+    defense_spm = stats::rnorm(n, 0, 0.04),
+    total_minutes = round(exp(seq(log(200), log(3000), length.out = n)))
+  )
+  base[, spm := offense_spm + defense_spm]
+  sspm <- data.table::rbindlist(list(
+    base,
+    data.table::data.table(
+      player_id = c("cameo", "star"), season_end_year = 2026L,
+      offense_spm = c(0.25, 0.12), defense_spm = c(0.10, 0.08),
+      spm = c(0.35, 0.20), total_minutes = c(250, 20000)
+    )
+  ), use.names = TRUE)
+  out <- fit_spmr(sspm, min_minutes = 90)
+  expect_gt(out[player_id == "star"]$spmr, out[player_id == "cameo"]$spmr)
+  expect_lt(out[player_id == "cameo"]$spmr, 0.12)
+  expect_gt(out[player_id == "star"]$spmr, 0.18)
 })
 
 test_that("fit_spmr's coverage floor drops minutes-present-events-absent rows", {

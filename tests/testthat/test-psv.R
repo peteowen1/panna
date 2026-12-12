@@ -866,3 +866,47 @@ test_that(".psv_live_fold_league_offsets refuses to ship constants with no offse
   expect_error(.psv_live_fold_league_offsets(
     once, data.table::data.table(league = "EPL", offset = 0.02)), "twice")
 })
+
+
+test_that("calculate_psv z_cap winsorizes ultra-sparse defender stat spikes cleanly", {
+  # Mirrors the Everton 0-1 Arsenal last_man_tackle_p90 spike (sd = 0.0124, val = 2 -> +161 SDs)
+  stats <- data.frame(
+    player_id = c("def1", "def2"),
+    player_name = c("Spike", "Normal"),
+    match_id = c("m1", "m1"),
+    last_man_tackle_p90 = c(2.0, 0.0),
+    tackles_p90 = c(3.0, 3.0),
+    minutes_played = c(90, 90),
+    stringsAsFactors = FALSE
+  )
+  coef_df <- data.frame(
+    stat_name = c("last_man_tackle_p90", "tackles_p90"),
+    beta = c(0.0198, 0.0453),
+    sd = c(0.0124, 2.1845),
+    stringsAsFactors = FALSE
+  )
+  uncapped <- calculate_psv(stats, coef_df, min_adjust = FALSE, center = FALSE, z_cap = Inf)
+  capped   <- calculate_psv(stats, coef_df, min_adjust = FALSE, center = FALSE, z_cap = 6)
+  expect_gt(uncapped[player_id == "def1", psv], 3.0)
+  expect_lt(capped[player_id == "def1", psv], 0.25)
+  # Normal defender untouched by z_cap = 6
+  expect_equal(capped[player_id == "def2", psv], uncapped[player_id == "def2", psv], tolerance = 1e-12)
+})
+
+test_that("fit_spmr min_prior_minutes shrinks low-minute cameos below full-time stars", {
+  set.seed(42)
+  # Population of 100 players with varying minutes + 1 extreme 250-min cameo + 1 veteran star
+  sspm <- data.table::data.table(
+    player_id = c(sprintf("p%03d", 1:100), "cameo", "star"),
+    player_name = c(sprintf("Player %d", 1:100), "Cameo", "Star"),
+    season_end_year = 2026L,
+    offense_spm = c(stats::rnorm(100, 0, 0.05), 0.35, 0.16),
+    defense_spm = c(stats::rnorm(100, 0, 0.03), 0.05, 0.06),
+    total_minutes = c(round(stats::runif(100, 300, 3000)), 250, 15000),
+    touches_p90 = 55
+  )
+  sspm[, spm := offense_spm + defense_spm]
+  res_shrunk <- fit_spmr(sspm, ref_season = 2026L, min_prior_minutes = 900)
+  expect_gt(res_shrunk[player_id == "star", spmr], res_shrunk[player_id == "cameo", spmr])
+  expect_lt(res_shrunk[player_id == "cameo", spmr], 0.15)
+})
