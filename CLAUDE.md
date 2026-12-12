@@ -62,7 +62,7 @@ Stat ratings → PSR/OSR/DSR (smoothed skills via glmnet) ───────�
 - `fit_spm_opta_target()` — SPM with custom target column (for multi-target RAPM)
 
 **Constants** (`constants.R`): `PANNA_EPR_WEIGHT = 0.5`, `PANNA_PSR_WEIGHT = 0.5`
-**EPR defaults** (`constants.R`, legacy `calculate_epr()` only): `EPR_DECAY_OFFENSIVE = 400`, `EPR_PRIOR_GAMES = 10.2`. **Production EPR** (`data-raw/match-predictions-opta/build_epr_weekly.R`): `DECAY <- 900L`, `PRIOR_STRENGTH <- 5`
+**EPR defaults** (`constants.R`, legacy `calculate_epr()` only): `EPR_DECAY_OFFENSIVE = 400`, `EPR_PRIOR_GAMES = 10.2`. **Production EPR** (`data-raw/match-predictions-opta/build_epr_weekly.R`): `DECAY <- if (EPR_SOURCE == "net_goals") 433L else 900L` (900 for the default legacy `epv` source, 433 for `net_goals`), `PRIOR_STRENGTH <- 5`
 **WPA defaults** (`wp_credit.R`): `WPA_ACTOR_SHARE = 0.5`, `WP_DRAW_VALUE = 0.5`
 
 ## Key Conventions

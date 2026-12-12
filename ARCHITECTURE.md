@@ -25,7 +25,7 @@ For code conventions see [`CLAUDE.md`](CLAUDE.md).
 |--------|-----------------|-------------|--------------|------|
 | **Player game EPV** | Per-match EPV contribution (off + def) | Sum of EPV credit (actor + receiver) | `aggregate_player_game_epv()` | `epv_model.R` |
 | **Player game WPA** | Per-match WPA contribution | Sum of WPA credit (actor + receiver) | `aggregate_player_game_wpa()` | `wp_credit.R` |
-| **PSV** (Player Stat Value) | Per-match stat-based value | Linear combination of match stats using PSR coefficients | `calculate_psv()`, `calculate_psv_components()` | `psr.R` |
+| **PSV** (Player Stat Value) | Per-match stat-based value | Linear combination of per-stat standardized match stats (z-scores winsorized at `z_cap`, default 6) using PSR coefficients | `calculate_psv()`, `calculate_psv_components()` | `psr.R` |
 | **OSV / DSV** | Offensive / defensive stat value | O/D decomposition of PSV (additive: OSV + DSV = PSV) | `calculate_psv_components()` | `psr.R` |
 | **Panna Value** | Combined per-game rating | `EPR_WEIGHT * epv + PSR_WEIGHT * psv` | `build_player_game_ratings()` | `player_game_ratings.R` |
 
