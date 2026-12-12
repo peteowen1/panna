@@ -291,7 +291,7 @@ calculate_epr_batch <- function(player_game_epv, ref_dates, ...) {
 #'   \code{league_offsets} is supplied}, since offsets supersede the
 #'   coarse two-tier split with continuous per-league calibration.
 #' @param league_offsets Optional data.table of per-league EPV calibration
-#'   offsets from \code{\link{compute_league_offsets}}. Must have columns
+#'   offsets. Must have columns
 #'   \code{league}, \code{offset_off}, \code{offset_def}. When supplied,
 #'   the per-row response is shifted to a UCL-equivalent scale via
 #'   \code{y_off <- y_off + offset_off[league]} (and likewise for defence)

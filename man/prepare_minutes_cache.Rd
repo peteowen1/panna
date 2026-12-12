@@ -46,7 +46,6 @@ Re-run only when the underlying lineups parquet changes.
 Other expected minutes: 
 \code{\link{build_team_expected_minutes}()},
 \code{\link{classify_role}()},
-\code{\link{predict_minutes}()},
 \code{\link{query_minutes_features}()}
 }
 \concept{expected minutes}

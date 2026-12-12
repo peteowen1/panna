@@ -1021,7 +1021,7 @@ WC2026_OVERRIDE_MIN_RESOLVED <- 11L
 #' Positive=good migration (docs/plans/SIGN-CONVENTION-POSITIVE-IS-GOOD.md at
 #' the pannaverse root): `07c_team_season_strength.R` stamps this into a
 #' `sign_convention` column so every consumer of `def_rating`
-#' (`07_train_psr_model.R`, `build_epr_weekly.R`, `R/psv_opponent.R`) can
+#' (`07_train_psr_model.R`, `build_epr_weekly.R`) can
 #' abort on an unmarked or mismatched file instead of silently reading an
 #' inverted value. Value flipped to "defense_positive_good" in the SAME
 #' commit as `extract_rapm_ratings()`/`extract_xrapm_ratings()` negating
@@ -1030,6 +1030,37 @@ WC2026_OVERRIDE_MIN_RESOLVED <- 11L
 #' consumer until `07c` regenerates it.
 #' @keywords internal
 TEAM_STRENGTH_SIGN_CONVENTION <- "defense_positive_good"
+
+#' Abort if a team_season_strength.parquet table isn't sign-tagged as expected
+#'
+#' Every reader of `def_rating`/`opp_def_rating` (`07_train_psr_model.R`,
+#' `build_epr_weekly.R`) must call this
+#' right after loading the parquet, so a file built before the
+#' `sign_convention` column existed -- or built under the OTHER convention,
+#' post-migration -- aborts loudly instead of silently training on an
+#' inverted `def_rating`. See `docs/plans/SIGN-CONVENTION-POSITIVE-IS-GOOD.md`.
+#'
+#' @param ts The team_season_strength data.frame/data.table, already loaded.
+#' @param source_desc Short string naming the caller, for the error message.
+#' @keywords internal
+.assert_team_strength_sign_convention <- function(ts, source_desc) {
+  if (!"sign_convention" %in% names(ts)) {
+    cli::cli_abort(c(
+      "{source_desc}: team_season_strength.parquet has no {.field sign_convention} column.",
+      "i" = "It predates the sign-convention tagging (docs/plans/SIGN-CONVENTION-POSITIVE-IS-GOOD.md).",
+      "x" = "Regenerate it with {.path data-raw/player-ratings-opta/07c_team_season_strength.R}."
+    ))
+  }
+  got <- unique(ts$sign_convention)
+  if (!identical(got, TEAM_STRENGTH_SIGN_CONVENTION)) {
+    cli::cli_abort(c(
+      "{source_desc}: team_season_strength.parquet is tagged {.val {got}}, expected {.val {TEAM_STRENGTH_SIGN_CONVENTION}}.",
+      "x" = "Reading def_rating under the wrong sign convention silently inverts it.",
+      "i" = "Regenerate it with {.path data-raw/player-ratings-opta/07c_team_season_strength.R}."
+    ))
+  }
+  invisible(TRUE)
+}
 
 #' Sign convention tag written to career_panna.parquet / career_panna_asof.parquet
 #'

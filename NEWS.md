@@ -1,5 +1,6 @@
 # panna 0.3.138
 
+- Removed 12 exported functions with no caller in any repo under `C:\dev` (Pete approved, 2026-12-12): `fit_psv_opponent_adjustment()`, `apply_psv_opponent_adjustment()`, `simulate_season()`, `predict_minutes()`, `compute_league_offsets()`, `bt_match_prob()`, `batch_player_attribution()`, `predict_duel()`, `fetch_transfermarkt_csv()`, `inspect_skill()`, `data_location_report()`, `player_opta_chains()`, plus the unexported `fit_minutes_model()` and `calculate_table()`. They were dead weight: `build_league_network()` replaced `compute_league_offsets()` and the rest were never wired into a pipeline. `.assert_team_strength_sign_convention()` moved from `R/psv_opponent.R` to `R/constants.R` unchanged.
 - 08b (`psr-weekly-snapshot.yml`): opt-in skills sidecar for the player-stat model (P1). Dispatch with
   `skills_sidecar_from=<date>` to also write 13 per-90 skill estimates (incl. a card rate estimated in
   this mode only) for every weekly snapshot from that date, as run artifact `skills-weekly-sidecar`;

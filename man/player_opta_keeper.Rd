@@ -39,7 +39,6 @@ Aggregate goalkeeper statistics from Opta data.
 \seealso{
 Other player statistics: 
 \code{\link{compare_players}()},
-\code{\link{player_opta_chains}()},
 \code{\link{player_opta_defense}()},
 \code{\link{player_opta_passing}()},
 \code{\link{player_opta_possession}()},

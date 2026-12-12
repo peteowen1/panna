@@ -39,9 +39,7 @@ probs via L-BFGS-B. Ratings are centered to mean zero for interpretability.
 }
 \seealso{
 Other world cup simulation: 
-\code{\link{bt_match_prob}()},
 \code{\link{build_knockout_lookup}()},
-\code{\link{compute_league_offsets}()},
 \code{\link{match_is_international}()},
 \code{\link{mirror_match_rows}()},
 \code{\link{run_wc2026_reference_checks}()},

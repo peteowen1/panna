@@ -21,7 +21,6 @@ Other xduel:
 \code{\link{compute_duel_woe}()},
 \code{\link{fit_duel_model}()},
 \code{\link{load_duel_model}()},
-\code{\link{predict_duel}()},
 \code{\link{prepare_duels_from_events}()},
 \code{\link{save_duel_model}()}
 }

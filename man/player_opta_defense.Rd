@@ -35,7 +35,6 @@ Aggregate defensive statistics from Opta data.
 \seealso{
 Other player statistics: 
 \code{\link{compare_players}()},
-\code{\link{player_opta_chains}()},
 \code{\link{player_opta_keeper}()},
 \code{\link{player_opta_passing}()},
 \code{\link{player_opta_possession}()},
