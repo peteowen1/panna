@@ -407,9 +407,9 @@ create_wp_features <- function(spadl_with_epv, match_results = NULL,
                      "is_home", "is_second_half", "is_extra_time", "is_goal")
   if ("wp_label" %in% names(dt)) feature_cols <- c(feature_cols, "wp_label")
 
-  # Keep additional columns needed for WPA computation
+  # Keep additional columns needed for WPA computation and chain joins (original_event_id)
   keep_cols <- intersect(
-    c(feature_cols, "result", "home_team_id",
+    c(feature_cols, "original_event_id", "result", "home_team_id",
       "receiver_player_id", "receiver_player_name",
       "receiver_team_id", "player_credit", "epv_delta"),
     names(dt)
@@ -618,6 +618,9 @@ predict_wp <- function(wp_model, wp_features, team_agnostic = FALSE) {
   if (.is_wp_structural(wp_model)) {
     return(predict_wp_structural(wp_model, wp_features, team_agnostic = team_agnostic))
   }
+  if (.is_wp_structural_3way(wp_model)) {
+    return(predict_wp_structural_3way(wp_model, wp_features, team_agnostic = team_agnostic)$wp)
+  }
   if (isTRUE(team_agnostic)) {
     cli::cli_abort("{.arg team_agnostic} needs a structural WP model ({.fn train_wp_structural}); this model has no strength input.")
   }
@@ -723,7 +726,14 @@ add_wp_vars <- function(wp_features, wp_model, centre = TRUE, team_agnostic = FA
   # `wp_next - wp` deltas (case-a only), which silently produced ~0.7
   # WPA swings every possession switch -> 30x season-WPA inflation when
   # the new possession-POV model went live with step 10b on 2026-05-29.
-  dt[, wp := predict_wp(wp_model, dt, team_agnostic = team_agnostic)]
+  if (.is_wp_structural(wp_model)) {
+    comp <- predict_wp_structural(wp_model, dt, team_agnostic = team_agnostic,
+                                  return_components = TRUE)
+    dt[, wp := comp$wp]
+    dt[, wp_goal_value := comp$wp_goal_value]
+  } else {
+    dt[, wp := predict_wp(wp_model, dt, team_agnostic = team_agnostic)]
+  }
 
   dt[, wp_next       := data.table::shift(wp, type = "lead"),      by = match_id]
   dt[, team_id_next  := data.table::shift(team_id, type = "lead"), by = match_id]

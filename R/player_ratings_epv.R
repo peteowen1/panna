@@ -259,14 +259,23 @@ calculate_epr_batch <- function(player_game_epv, ref_dates, ...) {
 #'   Recommended additional columns: \code{league} (or \code{competition}),
 #'   \code{season_end_year}, \code{opp_def_rating} (continuous opponent
 #'   defensive strength, e.g., from RAPM-derived team ratings).
-#' @param ref_date Snapshot date -- only matches strictly before this are used.
-#' @param decay Exponential decay constant in days for the time weight.
+#' @param ref_date Snapshot date (only matches strictly before this are used).
+#' @param decay Exponential time-constant in days for `exp(-days_since / decay)`.
+#'   Note that the true half-life is `decay * log(2)` (e.g. `decay = 433` gives
+#'   a 300-day half-life; legacy `decay = 900` gives a 623.8-day half-life).
 #' @param alpha glmnet mixing parameter (0 = pure ridge, recommended).
 #' @param lambda Optional lambda. If NULL, uses the median of a 30-lambda
 #'   path (good for ridge with sensible default shrinkage).
 #' @param prior_strength Equivalent-games prior for shrinking small-sample
 #'   players toward 0. Implemented by adding "phantom" zero-y rows weighted
 #'   by \code{prior_strength} for each player. Set to 0 to disable.
+#' @param use_net_goals Logical. If \code{TRUE}, read \code{ng_offensive} and
+#'   \code{ng_defensive} (when present), resolve each player's modal
+#'   non-Substitute position strictly before \code{ref_date}, and position-centre
+#'   via \code{\link{ng_adjust_for_rating}} before fitting the ridge regression.
+#'   Retires the inflated legacy EPV credit where \code{epr_defensive} and
+#'   goalkeeper EPR were inverted. Default \code{FALSE} for backwards
+#'   compatibility.
 #' @param verbose If TRUE, print step timings.
 #' @return A data.table with one row per player: \code{player_id},
 #'   \code{player_name}, \code{epr}, \code{epr_offensive}, \code{epr_defensive},
@@ -299,6 +308,7 @@ calculate_epr_regression <- function(player_game_epv,
                                        prior_strength = 5,
                                        tier_interaction = FALSE,
                                        league_offsets = NULL,
+                                       use_net_goals = FALSE,
                                        verbose = FALSE) {
   if (!requireNamespace("glmnet", quietly = TRUE)) {
     cli::cli_abort("Package {.pkg glmnet} required for calculate_epr_regression()")
@@ -313,6 +323,9 @@ calculate_epr_regression <- function(player_game_epv,
   }
 
   dt <- data.table::as.data.table(player_game_epv)
+  if (!"minutes_played" %in% names(dt) && "total_minutes" %in% names(dt)) {
+    dt[, minutes_played := total_minutes]
+  }
   if (!inherits(dt$match_date, "Date")) {
     dt[, match_date := as.Date(match_date)]
   }
@@ -328,6 +341,33 @@ calculate_epr_regression <- function(player_game_epv,
       player_id = character(0), player_name = character(0),
       epr = numeric(0), epr_offensive = numeric(0), epr_defensive = numeric(0),
       n_games = integer(0), wt_games = numeric(0)))
+  }
+
+  if (isTRUE(use_net_goals)) {
+    if (all(c("ng_offensive", "ng_defensive") %in% names(dt))) {
+      dt <- dt[!is.na(ng_offensive) & !is.na(ng_defensive)]
+      dt[, `:=`(epv_offensive = as.numeric(ng_offensive),
+                epv_defensive = as.numeric(ng_defensive))]
+    } else if (!all(c("epv_offensive", "epv_defensive") %in% names(dt))) {
+      cli::cli_abort("use_net_goals = TRUE requires ng_offensive/ng_defensive (or epv_offensive/epv_defensive).")
+    }
+    if (nrow(dt) == 0) {
+      cli::cli_warn("No non-NA net_goals matches before {ref_date}")
+      return(data.table::data.table(
+        player_id = character(0), player_name = character(0),
+        epr = numeric(0), epr_offensive = numeric(0), epr_defensive = numeric(0),
+        n_games = integer(0), wt_games = numeric(0)))
+    }
+    if ("position" %in% names(dt)) {
+      pm <- dt[!is.na(position) & !position %in% c("Substitute", ""),
+               .(n = .N), by = .(player_id, position)]
+      data.table::setorder(pm, player_id, -n, position)
+      posmap <- pm[, .SD[1L], by = player_id][, .(player_id, position)]
+      dt[, position := NULL]
+      dt <- data.table::as.data.table(
+        ng_adjust_for_rating(dt, posmap, by_season = "season" %in% names(dt), verbose = FALSE)
+      )
+    }
   }
 
   # Ensure season_end_year exists
@@ -626,6 +666,64 @@ calculate_epr_regression <- function(player_game_epv,
     out[, .(player_id, player_name, epr, epr_offensive, epr_defensive,
              n_games, wt_games)]
   }
+}
+
+
+#' Build EPR from centered net goals
+#'
+#' Convenience entry point for the \code{net_goals}-based EPR path. Filters to
+#' matches strictly before \code{ref_date}, position-centres \code{ng_offensive}
+#' and \code{ng_defensive} via \code{\link{ng_adjust_for_rating}} (using each
+#' player's modal non-Substitute position computed strictly before
+#' \code{ref_date}), and fits \code{\link{calculate_epr_regression}} with an
+#' exponential time-weight whose true half-life is \code{half_life} days
+#' (\code{decay = half_life / log(2)}).
+#'
+#' Unlike legacy EPV credit (where \code{epr_defensive} and goalkeeper EPR were
+#' inverted), centered conserving \code{net_goals} gives positive-slope
+#' defensive and goalkeeper ratings.
+#'
+#' @param game_logs Per-game logs containing \code{player_id}, \code{match_id},
+#'   \code{match_date}, \code{minutes_played} (or \code{total_minutes}),
+#'   \code{ng_offensive}, \code{ng_defensive}, and ideally \code{position},
+#'   \code{league}, \code{season}, and \code{opp_def_rating}.
+#' @param ref_date Snapshot date (only matches strictly before this are used).
+#' @param half_life True exponential half-life in days (default 300 days,
+#'   corresponding to \code{decay = 300 / log(2) = 432.8} days in
+#'   \code{exp(-days / decay)}).
+#' @param prior_strength Equivalent-games ridge prior (default 5).
+#' @param league_offsets Optional cross-league calibration offsets passed to
+#'   \code{\link{calculate_epr_regression}}.
+#' @param verbose Print step timings (default \code{FALSE}).
+#' @param ... Additional arguments passed to
+#'   \code{\link{calculate_epr_regression}}.
+#'
+#' @return A data.table with \code{player_id}, \code{player_name}, \code{epr},
+#'   \code{epr_offensive}, \code{epr_defensive}, \code{n_games},
+#'   \code{wt_games}.
+#' @family epr
+#' @export
+build_epr_from_net_goals <- function(game_logs,
+                                     ref_date = NULL,
+                                     half_life = 300,
+                                     prior_strength = 5,
+                                     league_offsets = NULL,
+                                     verbose = FALSE,
+                                     ...) {
+  if (!is.numeric(half_life) || length(half_life) != 1L || !is.finite(half_life) || half_life <= 0) {
+    cli::cli_abort("{.arg half_life} must be one positive number in days.")
+  }
+  decay <- half_life / log(2)
+  calculate_epr_regression(
+    player_game_epv = game_logs,
+    ref_date = ref_date,
+    decay = decay,
+    prior_strength = prior_strength,
+    league_offsets = league_offsets,
+    use_net_goals = TRUE,
+    verbose = verbose,
+    ...
+  )
 }
 
 

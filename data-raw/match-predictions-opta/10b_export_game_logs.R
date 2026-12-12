@@ -510,7 +510,7 @@ validate_game_log_schema <- function(dt, league, season) {
 # breakdown FAILED is left out entirely -- also dropped from the existing file on
 # a subset re-run -- so its players show no chart rather than last run's numbers
 # beside this run's game logs. Subset-league runs merge the way the game logs do.
-.write_ng_breakdown <- function(parts, failed, season) {
+.write_ng_breakdown <- function(parts, failed, season, game_logs = NULL) {
   if (length(failed)) {
     message(sprintf("  [%s] net goals breakdown left OUT for %s (failed); other leagues written",
                     season, paste(failed, collapse = ", ")))
@@ -538,7 +538,61 @@ validate_game_log_schema <- function(dt, league, season) {
     ng_bd_missing <<- c(ng_bd_missing, sprintf("%s (player totals)", season))
     NULL
   })
-  c(path, pl_path)
+  # Position and league baselines for Actual vs Position Expected comparisons.
+  base_path <- if (!is.null(game_logs)) tryCatch({
+    bl <- .ng_breakdown_baselines(bd, game_logs)
+    bp <- file.path(cache_dir, sprintf("ng_baselines_%s.parquet", season))
+    btmp <- paste0(bp, ".tmp")
+    arrow::write_parquet(bl, btmp)
+    if (file.exists(bp)) file.remove(bp)
+    file.rename(btmp, bp)
+    message(sprintf("  [%s] Written: %s (%d rows)", season, bp, nrow(bl)))
+    bp
+  }, error = function(e) {
+    message(sprintf("  [%s] net goals baselines FAILED: %s", season, conditionMessage(e)))
+    NULL
+  }) else NULL
+  c(path, pl_path, base_path)
+}
+
+# Season totals + position baselines for WPA by play type (wpa_player_breakdown_<season>.parquet
+# and wpa_baselines_<season>.parquet).
+.write_wpa_breakdown <- function(parts, season, game_logs = NULL) {
+  if (!length(parts)) return(invisible(NULL))
+  bd <- data.table::rbindlist(parts, use.names = TRUE)
+  if (!nrow(bd)) return(invisible(NULL))
+  out_paths <- character(0)
+  pl_path <- tryCatch({
+    pl <- .wpa_breakdown_players(bd)
+    p <- file.path(cache_dir, sprintf("wpa_player_breakdown_%s.parquet", season))
+    tmp <- paste0(p, ".tmp")
+    arrow::write_parquet(pl, tmp, chunk_size = 5000L)
+    if (file.exists(p)) file.remove(p)
+    file.rename(tmp, p)
+    message(sprintf("  [%s] Written: %s (%d players)", season, p, data.table::uniqueN(pl$player_id)))
+    p
+  }, error = function(e) {
+    message(sprintf("  [%s] WPA player breakdown FAILED: %s", season, conditionMessage(e)))
+    NULL
+  })
+  if (!is.null(pl_path)) out_paths <- c(out_paths, pl_path)
+  if (!is.null(game_logs)) {
+    base_path <- tryCatch({
+      bl <- .wpa_breakdown_baselines(bd, game_logs)
+      bp <- file.path(cache_dir, sprintf("wpa_baselines_%s.parquet", season))
+      btmp <- paste0(bp, ".tmp")
+      arrow::write_parquet(bl, btmp)
+      if (file.exists(bp)) file.remove(bp)
+      file.rename(btmp, bp)
+      message(sprintf("  [%s] Written: %s (%d rows)", season, bp, nrow(bl)))
+      bp
+    }, error = function(e) {
+      message(sprintf("  [%s] WPA baselines FAILED: %s", season, conditionMessage(e)))
+      NULL
+    })
+    if (!is.null(base_path)) out_paths <- c(out_paths, base_path)
+  }
+  out_paths
 }
 
 # Season totals per player (the file the player page reads): sorted by player in
@@ -591,6 +645,7 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
   message(sprintf("\n########## SEASON %s ##########", season))
   all_game_logs <- list()
   all_ng_breakdown <- list()   # net goals by play type, one table per league
+  all_wpa_breakdown <- list()  # WPA by play type, one table per league
   ng_bd_failed <- character(0)
 
   # --- Pre-flight: events_consolidated coverage check (panna#NN) -----------
@@ -936,7 +991,7 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
       # --- WPA ledger (panna#273; additive, see where wpa_ledger_model is loaded) ---
       # Needs this league's net goals inputs (actions with xPass/xGOT, adjacency, fixtures), so it
       # runs only where that ledger was built. A failure drops these columns, never the game logs.
-      wpal_cols <- NULL; wpal_fx <- NULL
+      wpal_cols <- NULL; wpal_fx <- NULL; wpal_pay <- NULL; wpal_pre <- NULL
       if (!is.null(wpa_ledger_model) && !is.null(wp_feat) && !is.null(ng_cols)) {
         wpal_cols <- tryCatch({
           wl <- data.table::as.data.table(wp_feat)[match_id %in% unique(spadl_ng$match_id)]
@@ -967,15 +1022,19 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
           # Usually extra time; incomplete events would also differ, and conservation can't see that.
           if (n_et > 0) message(sprintf("    WPA ledger (%s): %d match%s scored from the events, which differ from the 90-minute fixture score",
                                         league, n_et, if (n_et == 1) "" else "es"))
-          run_ledger <- function(mids, agnostic) {
+          run_ledger <- function(mids, agnostic, keep_pay = FALSE) {
             w <- wl[match_id %in% mids]
             if (agnostic) w[is.na(elo_diff), elo_diff := 0]   # zeroed by team_agnostic anyway
             w <- add_wp_vars(w, wpa_ledger_model, centre = FALSE, team_agnostic = agnostic)
+            w_cols <- intersect(c("match_id", "action_id", "team_id", "wp", "wpa", "wp_goal_value"), names(w))
             data.table::as.data.table(wpa_build_ledger(
-              spadl_ng[spadl_ng$match_id %in% mids, ], w[, .(match_id, action_id, team_id, wp, wpa)],
-              fixtures = fx_l[match_id %in% mids], lineups = lineups, adj = ng_adj, verbose = TRUE))
+              spadl_ng[spadl_ng$match_id %in% mids, ], w[, ..w_cols],
+              fixtures = fx_l[match_id %in% mids], lineups = lineups, adj = ng_adj,
+              keep_payments = keep_pay, verbose = TRUE))
           }
-          ag <- run_ledger(all_m, agnostic = TRUE)
+          ag <- run_ledger(all_m, agnostic = TRUE, keep_pay = TRUE)
+          .wpal_pay <- attr(ag, "payments")
+          .wpal_pre <- ag[, .(match_id, player_id, wpa_neutral, wpa_start)]
           # torp's channels: own (on the ball) + won (named for winning it) + shared (team share
           # and the start). Offence/defence is not published: it books every lost ball to offence
           # and every regain to defence, -1.95 / +1.95 per team-match on ENG (Pete, 2026-11-11).
@@ -987,8 +1046,10 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
                          wpa_team_start = i.wpa_start), on = c("match_id", "player_id")]
           } else out[, `:=`(wpa_team = NA_real_, wpa_team_own = NA_real_, wpa_team_won = NA_real_,
                             wpa_team_start = NA_real_)]
-          wpal_fx <- fx_l   # the post-fold check below uses the same results
-          rm(wl, ag); out
+          wpal_fx <<- fx_l   # the post-fold check below uses the same results
+          wpal_pay <<- .wpal_pay
+          wpal_pre <<- .wpal_pre
+          rm(wl, ag, .wpal_pay, .wpal_pre); out
         }, error = function(e) {
           message(sprintf("    WPA ledger SKIPPED for %s: %s", league, conditionMessage(e)))
           NULL
@@ -1209,7 +1270,8 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
                                reliability = .psv_reliability,
                                center_weights = .psv_center_weights,
                                is_gk = psv_pop$.is_gk_full,
-                               .pos_grp_override = psv_pop$.pos_grp_full))
+                               .pos_grp_override = psv_pop$.pos_grp_full,
+                               z_cap = 6))
           player_game_psv <- scored[match_id %in% league_match_ids]
           message(sprintf("    PSV: %d player-games kept (%d matches with game logs), centred on %d player-games from %d box-score matches",
                           nrow(player_game_psv), data.table::uniqueN(player_game_psv$match_id),
@@ -1252,6 +1314,7 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
         # 2026-07-18); intersect() keeps this NA-safe when a column is absent.
         disp_cols <- intersect(c("goals_minus_xgot", "placement_added", "xgot",
                                  "gsaa", "gsaa_per90", "xgot_faced", "goals_conceded",
+                                 "sum_xpass", "passes_completed", "xpass_overperformance",
                                  "aerial_woe_per90", "aerial_poss_woe_per90",
                                  "takeon_woe_per90", "tackle_poss_woe_per90",
                                  "containment_woe_per90"),
@@ -1405,6 +1468,16 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
           message(sprintf("    WPA ledger DROPPED for %s: %s", league, conditionMessage(e)))
           game_ratings
         })
+        if ("wpa_neutral" %in% names(game_ratings) && !is.null(wpal_pay) && !is.null(wpal_pre)) {
+          wbd <- tryCatch(.wpa_breakdown(wpal_pay, wpal_pre, game_ratings), error = function(e) {
+            message(sprintf("    WPA breakdown FAILED for %s: %s", league, conditionMessage(e)))
+            NULL
+          })
+          if (!is.null(wbd)) {
+            wbd[, `:=`(league = league, season = season)]
+            all_wpa_breakdown[[league]] <- wbd
+          }
+        }
       }
       game_ratings[, league := league]
       game_ratings[, season := season]
@@ -1791,6 +1864,7 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
       "psv", "osv", "dsv", "psv_league_offset",
       "goals_minus_xgot", "placement_added", "xgot",
       "gsaa", "gsaa_per90", "xgot_faced", "goals_conceded",
+      "sum_xpass", "passes_completed", "xpass_overperformance",
       "aerial_woe_per90", "aerial_poss_woe_per90",
       "takeon_woe_per90", "tackle_poss_woe_per90", "containment_woe_per90",
       "piero_value_p90"),
@@ -1870,19 +1944,25 @@ ng_bd_missing <- character(0)   # "season (leagues)" whose breakdown was not bui
 
   # Guarded: the season's game logs are already on disk, and a failure writing
   # the additive breakdown must not get the whole season reported ABORTED.
-  bd_path <- tryCatch(.write_ng_breakdown(all_ng_breakdown, ng_bd_failed, season),
+  bd_path <- tryCatch(.write_ng_breakdown(all_ng_breakdown, ng_bd_failed, season, game_logs = game_logs),
                       error = function(e) {
     message(sprintf("  [%s] net goals breakdown write FAILED: %s", season, conditionMessage(e)))
     NULL
   })
   if (!is.null(bd_path)) ng_bd_paths <<- c(ng_bd_paths, bd_path)
+  wpa_bd_path <- tryCatch(.write_wpa_breakdown(all_wpa_breakdown, season, game_logs = game_logs),
+                          error = function(e) {
+    message(sprintf("  [%s] WPA breakdown write FAILED: %s", season, conditionMessage(e)))
+    NULL
+  })
+  if (!is.null(wpa_bd_path)) ng_bd_paths <<- c(ng_bd_paths, wpa_bd_path)
   if (length(ng_bd_failed) || (is.null(bd_path) && length(all_ng_breakdown))) {
     ng_bd_missing <<- c(ng_bd_missing, sprintf("%s (%s)", season,
       if (length(ng_bd_failed)) paste(ng_bd_failed, collapse = ", ") else "write failed"))
   }
 
   # Free memory between seasons
-  rm(game_logs, player_totals, all_game_logs, all_ng_breakdown)
+  rm(game_logs, player_totals, all_game_logs, all_ng_breakdown, all_wpa_breakdown)
   gc(verbose = FALSE)
 
   out_path

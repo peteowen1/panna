@@ -1290,3 +1290,59 @@ test_that(".ng_fixtures_extra_time is a no-op when no match went to extra time",
   expect_equal(out$home_score, 1)
   expect_equal(attr(out, "n_extra_time"), 0L)
 })
+
+
+test_that("penalty-winner credit routes decision value to fouled player and conserves identically", {
+  # Fouled player h1 wins penalty at epv_before = 0.15; taker h2 scores penalty
+  # from spot (88.5, 50.0) whose raw model epv was 0.40 (epv_delta = 0.60).
+  # After penalty_credit = TRUE:
+  #   foul row shifts by +(PENALTY_XG - 0.40) -> total row value = PENALTY_XG - 0.15
+  #   shot row shifts by -(PENALTY_XG - 0.40) -> total row value = 1 - PENALTY_XG
+  #   team total is unchanged to 1e-12!
+  d <- data.frame(
+    match_id = "m1", action_id = 1:2, original_event_id = 1:2, period_id = 1L,
+    team_id = c("H", "H"), player_id = c("h1", "h2"),
+    action_type = c("foul", "shot"), result = c("success", "success"),
+    start_x = c(90.0, 88.5), start_y = c(52.0, 50.0),
+    epv = c(0.15, 0.40), epv_delta = c(0.25, 0.60),
+    stringsAsFactors = FALSE
+  )
+  fx <- ng_fixture_fixtures()
+  p_off <- ng_build_ledger(d, fixtures = fx, shot_chain = FALSE, shot_aftermath = FALSE,
+                           penalty_credit = FALSE, verbose = FALSE)
+  p_on  <- ng_build_ledger(d, fixtures = fx, shot_chain = FALSE, shot_aftermath = FALSE,
+                           penalty_credit = TRUE, verbose = FALSE)
+  # Exact conservation per team
+  expect_equal(p_on[team_id == "H", sum(value_own)], p_off[team_id == "H", sum(value_own)], tolerance = 1e-12)
+  expect_equal(p_on[team_id == "A", sum(value_own)], p_off[team_id == "A", sum(value_own)], tolerance = 1e-12)
+  # Fouled player h1 gets 0.90 * (PENALTY_XG - 0.15)
+  expect_equal(p_on[player_id == "h1", sum(value_own)], 0.90 * (PENALTY_XG - 0.15), tolerance = 1e-12)
+  # Penalty taker h2 gets only execution surprise 0.90 * (1 - PENALTY_XG)
+  expect_equal(p_on[player_id == "h2", sum(value_own)], 0.90 * (1 - PENALTY_XG), tolerance = 1e-12)
+})
+
+test_that("defensive-foul penalty pools attacking gain rather than paying taker as turnover winner", {
+  # Defender a1 commits handball (foul, fail, team A); h2 takes and scores penalty.
+  d <- data.frame(
+    match_id = "m1", action_id = 1:2, original_event_id = 1:2, period_id = 1L,
+    team_id = c("A", "H"), player_id = c("a1", "h2"),
+    action_type = c("foul", "shot"), result = c("fail", "success"),
+    start_x = c(11.0, 88.5), start_y = c(50.0, 50.0),
+    epv = c(-0.10, 0.40), epv_delta = c(-0.30, 0.60),
+    true_possession_change = c(TRUE, FALSE),
+    true_next_player = c("h2", NA_character_),
+    gap_player_id = c(NA_character_, NA_character_),
+    stringsAsFactors = FALSE
+  )
+  fx <- ng_fixture_fixtures()
+  p_off <- ng_build_ledger(d, fixtures = fx, shot_chain = FALSE, shot_aftermath = FALSE,
+                           penalty_credit = FALSE, verbose = FALSE)
+  p_on  <- ng_build_ledger(d, fixtures = fx, shot_chain = FALSE, shot_aftermath = FALSE,
+                           penalty_credit = TRUE, verbose = FALSE)
+  # Exact conservation on both teams
+  expect_equal(p_on[team_id == "H", sum(value_own)], p_off[team_id == "H", sum(value_own)], tolerance = 1e-12)
+  expect_equal(p_on[team_id == "A", sum(value_own)], p_off[team_id == "A", sum(value_own)], tolerance = 1e-12)
+  # Taker h2 gets ZERO defender credit on action 1 and ONLY 0.90 * (1 - PENALTY_XG) on action 2
+  expect_equal(p_on[player_id == "h2" & action_id == 1L, nrow(.SD)], 0L)
+  expect_equal(p_on[player_id == "h2", sum(value_own)], 0.90 * (1 - PENALTY_XG), tolerance = 1e-12)
+})

@@ -298,7 +298,8 @@ ng_build_ledger <- function(spadl_with_epv, adj = NULL, fixtures,
                             allocate = TRUE, shares = ng_shares(),
                             convention = c("team", "margin"),
                             lineups = NULL, shot_chain = TRUE,
-                            shot_aftermath = TRUE, verbose = TRUE) {
+                            shot_aftermath = TRUE, penalty_credit = TRUE,
+                            verbose = TRUE) {
   convention <- match.arg(convention)
   dt <- data.table::as.data.table(spadl_with_epv)
   fx <- data.table::as.data.table(fixtures)[
@@ -326,6 +327,15 @@ ng_build_ledger <- function(spadl_with_epv, adj = NULL, fixtures,
   }
 
   dt[, is_home := team_id == home_team_id]
+
+  # PENALTY-WINNER CREDIT. Route penalty-winning decision value
+  # (PENALTY_XG - epv_before) to the fouled player (penalty winner) and only
+  # execution surprise (outcome - PENALTY_XG) to the penalty taker. Exact zero
+  # change to match and team totals: (+d) + (-d) = 0. Runs in goal units only
+  # (skipped when shot_scale is present, i.e. WP-unit ledger).
+  if (isTRUE(penalty_credit) && "epv" %in% names(dt) && !"shot_scale" %in% names(dt)) {
+    dt <- .ng_penalty_winner_credit(dt, verbose = verbose)
+  }
 
   # THE SHOT CHAIN (Pete, 2026-09-23). A shot is valued at its xG and ends at 1
   # or 0, but the next row then RESTARTED from the model's own value for that
@@ -490,6 +500,85 @@ ng_build_ledger <- function(spadl_with_epv, adj = NULL, fixtures,
   }
 
   pay[]
+}
+
+
+#' Route penalty-winning decision value to the fouled player
+#'
+#' For an in-run penalty kick (excluding period 5 shootouts and own goals),
+#' reprices the shot's starting EPV to \code{PENALTY_XG} so the penalty taker
+#' receives only execution surprise (\code{outcome - PENALTY_XG}) while the
+#' immediately preceding foul-won event (\code{action_type == "foul"},
+#' \code{result == "success"}, same team) receives the full penalty-winning
+#' decision value (\code{PENALTY_XG - epv_before}). When the preceding event is
+#' a defensive foul/handball (\code{result != "success"}, opposing team), the
+#' defending side is charged the full \code{PENALTY_XG} jump and the attacking
+#' side's gain goes to its team pool rather than crediting the penalty taker as
+#' a turnover winner. Both adjustments shift equal and opposite amounts
+#' (\code{+d} and \code{-d}), preserving match and team conservation identically.
+#'
+#' @param dt Prepared actions data.table with \code{match_id}, \code{action_id},
+#'   \code{team_id}, \code{action_type}, \code{result}, \code{epv},
+#'   \code{epv_delta}.
+#' @param verbose Print a summary.
+#' @return \code{dt} updated in place (copy-safe) with \code{.pen_def_foul} flag.
+#' @keywords internal
+.ng_penalty_winner_credit <- function(dt, verbose = TRUE) {
+  d <- data.table::copy(dt)
+  data.table::setorder(d, match_id, action_id)
+  n <- nrow(d)
+  if (n < 2L) return(d)
+  og <- if ("is_own_goal" %in% names(d)) d$is_own_goal %in% TRUE else rep(FALSE, n)
+  is_so <- if ("period_id" %in% names(d)) d$period_id %in% 5L else rep(FALSE, n)
+  is_pen_flag <- if ("is_penalty" %in% names(d)) d$is_penalty %in% TRUE else rep(FALSE, n)
+  is_pen_sit <- if ("situation" %in% names(d)) {
+    grepl("penalty", as.character(d$situation), ignore.case = TRUE)
+  } else rep(FALSE, n)
+  is_pen_spot <- if (all(c("start_x", "start_y") %in% names(d))) {
+    abs(as.numeric(d$start_x) - 88.5) < 0.25 & abs(as.numeric(d$start_y) - 50.0) < 0.25
+  } else rep(FALSE, n)
+  is_pen <- d$action_type %chin% "shot" & !og & !is_so &
+    (is_pen_flag | is_pen_sit | is_pen_spot) &
+    is.finite(d$epv) & is.finite(d$epv_delta)
+
+  idx <- which(is_pen)
+  idx <- idx[idx > 1L]
+  if (!length(idx)) return(d)
+
+  has_per <- "period_id" %in% names(d)
+  same_ctx <- d$match_id[idx - 1L] == d$match_id[idx] &
+    (if (has_per) d$period_id[idx - 1L] == d$period_id[idx] else TRUE) &
+    d$action_type[idx - 1L] %chin% "foul" &
+    is.finite(d$epv_delta[idx - 1L])
+  idx <- idx[same_ctx]
+  if (!length(idx)) return(d)
+
+  d[, .pen_def_foul := FALSE]
+  n_won <- 0L; n_def <- 0L
+  for (k in idx) {
+    shift_d <- PENALTY_XG - d$epv[k]
+    same_tm <- d$team_id[k - 1L] == d$team_id[k]
+    foul_won <- same_tm && (d$result[k - 1L] %in% "success")
+    foul_def <- !same_tm && !(d$result[k - 1L] %in% "success")
+    if (foul_won) {
+      d$epv_delta[k - 1L] <- d$epv_delta[k - 1L] + shift_d
+      d$epv[k] <- PENALTY_XG
+      d$epv_delta[k] <- d$epv_delta[k] - shift_d
+      n_won <- n_won + 1L
+    } else if (foul_def) {
+      d$epv_delta[k - 1L] <- d$epv_delta[k - 1L] - shift_d
+      d$.pen_def_foul[k - 1L] <- TRUE
+      d$epv[k] <- PENALTY_XG
+      d$epv_delta[k] <- d$epv_delta[k] - shift_d
+      n_def <- n_def + 1L
+    }
+  }
+  if (isTRUE(verbose) && (n_won + n_def) > 0L) {
+    cli::cli_alert_info(paste0(
+      "Penalty-winner credit: {n_won} fouled-player penalt{?y/ies} routed to winner, ",
+      "{n_def} defensive-foul penalt{?y/ies} pooled; taker priced at PENALTY_XG ({PENALTY_XG})."))
+  }
+  d
 }
 
 
@@ -782,6 +871,9 @@ NG_STOP_ACTIONS <- c("keeper_save")
     d[, gap_player_id := NA_character_]
   }
   d[, winner_id := fifelse(!is.na(gap_player_id), gap_player_id, true_next_player)]
+  if (".pen_def_foul" %in% names(d)) {
+    d[.pen_def_foul %in% TRUE, winner_id := NA_character_]
+  }
 
   # A turnover needs BOTH a possession change and a failed action. Possession
   # alone is not enough: the next visible event after a successful pass is often
@@ -1358,8 +1450,9 @@ ng_spread_pools <- function(pay, actions, lineups, dacts_share = 0.5, keeper_poo
     keep <- v * (1 - sh$off_pool)
   }
   xgt <- if ("xgot" %in% names(d)) d$xgot else rep(NA_real_, n)
-  split <- d$is_shot & !og & is.finite(xg0) & is.finite(xgt)
-  strike <- data.table::fifelse(split, xgt - xg0, 0)
+  scale <- if ("shot_scale" %in% names(d)) as.numeric(d$shot_scale) else rep(1, n)
+  split <- d$is_shot & !og & is.finite(xg0) & is.finite(xgt) & is.finite(scale) & scale >= 0
+  strike <- data.table::fifelse(split, (xgt - xg0) * scale, 0)
   finish <- data.table::fifelse(split, v - strike, 0)
   # The FINISH is whatever happened after the strike, and it is paid whenever it
   # is not zero: a goal (-> 1), a save (-> 0), or a live rebound. The last one

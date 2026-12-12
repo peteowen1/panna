@@ -115,8 +115,11 @@ if (!nrow(tr)) cli::cli_abort("No training rows after the Elo join.")
 say("train: %d rows, %d matches, %d league-seasons; xi_diff present on %.1f%% of matches", nrow(tr),
     uniqueN(tr$match_id), uniqueN(tr$unit), 100 * tr[, .(x = !is.na(xi_diff[1])), by = match_id][, mean(x)])
 
-# 6. Fit ----
+# 6. Fit (2-way + optional 3-way multi:softprob) ----
 fit <- train_wp_structural(tr, use_possession = TRUE, extra_features = "xi_diff")
+fit_3way <- if (!identical(Sys.getenv("WP_SKIP_3WAY"), "1")) {
+  train_wp_structural_3way(tr, use_possession = TRUE, extra_features = "xi_diff")
+} else NULL
 rm(tr); gc(verbose = FALSE)
 
 # 7. Test: every test league-season, all rows, against the published model ----
@@ -155,6 +158,12 @@ fit$metadata <- list(trained_at = format(Sys.time(), "%Y-%m-%d %H:%M %Z"), train
                      elo_md5 = unname(tools::md5sum(elo_path)), career_panna_asof_md5 = unname(tools::md5sum(cpa_path)),
                      career_panna_asof_max_ref_date = as.character(max(cpa$ref_date)))
 saveRDS(fit, file.path(WP_STRUCT_DIR, "wp_structural_model.rds"))
+if (!is.null(fit_3way)) {
+  fit_3way$metadata <- fit$metadata
+  saveRDS(fit_3way, file.path(WP_STRUCT_DIR, "wp_structural_3way_model.rds"))
+  say("saved %s (CV mlogloss %.5f). NOT uploaded.",
+      file.path(WP_STRUCT_DIR, "wp_structural_3way_model.rds"), fit_3way$cv_mlogloss)
+}
 fwrite(as.data.table(lapply(fit$metadata, function(v) paste(v, collapse = ","))), file.path(WP_STRUCT_DIR, "wp_structural_model_meta.csv"))
 say("saved %s (test log loss %.5f vs published %.5f). NOT uploaded.", file.path(WP_STRUCT_DIR, "wp_structural_model.rds"),
     fit$metadata$test_logloss, fit$metadata$published_logloss)

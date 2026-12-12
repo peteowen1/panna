@@ -186,3 +186,186 @@
   }, numeric(1), USE.NAMES = FALSE)
   as.integer(h[match(id, u)])
 }
+
+#' Position-average and league-average baselines for play-type breakdowns
+#'
+#' Computes expected per-game and per-90 value for each \code{(position, category)}
+#' pair so the website can compare a player's actual play-type breakdown against
+#' their position baseline (\code{GK}, \code{DEF}, \code{MID}, \code{FWD}) and
+#' the overall league average (\code{"ALL"}). Denominators count ALL player-matches
+#' in that position (not only matches where a category was non-zero), so
+#' \code{sum(per_game)} equals that position's mean per-game total.
+#'
+#' @param bd Per-match breakdown with \code{match_id}, \code{player_id},
+#'   \code{category}, \code{value}.
+#' @param game_logs Per-match game logs with \code{match_id}, \code{player_id},
+#'   \code{total_minutes} (or \code{minutes_played}), and \code{pos_grp} (or
+#'   \code{position}).
+#' @return data.table with \code{position}, \code{category}, \code{per_game},
+#'   \code{per_90}, \code{n_games}, \code{total_minutes}.
+#' @keywords internal
+.ng_breakdown_baselines <- function(bd, game_logs) {
+  b <- data.table::as.data.table(bd)
+  gl <- data.table::as.data.table(game_logs)
+  if (!nrow(b) || !nrow(gl)) {
+    return(data.table::data.table(
+      position = character(0), category = character(0),
+      per_game = numeric(0), per_90 = numeric(0),
+      n_games = integer(0), total_minutes = numeric(0)
+    ))
+  }
+  min_col <- intersect(c("total_minutes", "minutes_played"), names(gl))[1]
+  if (is.na(min_col)) cli::cli_abort("game_logs needs total_minutes or minutes_played.")
+  pos_col <- intersect(c("pos_grp", "position"), names(gl))[1]
+  if (is.na(pos_col)) cli::cli_abort("game_logs needs pos_grp or position.")
+
+  meta <- unique(gl[, .(
+    match_id = as.character(match_id),
+    player_id = as.character(player_id),
+    mins = pmax(suppressWarnings(as.numeric(get(min_col))), 0),
+    raw_pos = as.character(get(pos_col))
+  )], by = c("match_id", "player_id"))
+  meta[, position := data.table::fcase(
+    raw_pos %in% c("GK", "Goalkeeper"), "GK",
+    raw_pos %in% c("DEF", "Defender", "Wing Back"), "DEF",
+    raw_pos %in% c("MID", "Midfielder", "Defensive Midfielder", "Attacking Midfielder"), "MID",
+    raw_pos %in% c("FWD", "Forward", "Striker"), "FWD",
+    default = NA_character_
+  )]
+
+  b_keys <- unique(b[, .(match_id = as.character(match_id), player_id = as.character(player_id))])
+  meta <- meta[b_keys, on = .(match_id, player_id), nomatch = NULL]
+  meta <- meta[is.finite(mins) & mins > 0]
+  if (!nrow(meta)) {
+    return(data.table::data.table(
+      position = character(0), category = character(0),
+      per_game = numeric(0), per_90 = numeric(0),
+      n_games = integer(0), total_minutes = numeric(0)
+    ))
+  }
+
+  b_sub <- merge(
+    b[, .(match_id = as.character(match_id), player_id = as.character(player_id), category, value)],
+    meta[, .(match_id, player_id, position)],
+    by = c("match_id", "player_id")
+  )
+
+  # Position-level baselines (GK, DEF, MID, FWD)
+  pos_den <- meta[!is.na(position), .(n_games = .N, total_minutes = sum(mins)), by = position]
+  pos_num <- b_sub[!is.na(position), .(tot_val = sum(value, na.rm = TRUE)), by = .(position, category)]
+  pos_out <- merge(pos_num, pos_den, by = "position")
+
+  # League-average ("ALL") baseline across all matched player-games
+  all_den <- data.table::data.table(position = "ALL", n_games = nrow(meta), total_minutes = sum(meta$mins))
+  all_num <- b_sub[, .(position = "ALL", tot_val = sum(value, na.rm = TRUE)), by = category]
+  all_out <- merge(all_num, all_den, by = "position")
+
+  out <- data.table::rbindlist(list(pos_out, all_out), use.names = TRUE)
+  out[, `:=`(
+    per_game = round(tot_val / n_games, 5),
+    per_90 = round(tot_val / total_minutes * 90, 5)
+  )]
+  out[, tot_val := NULL]
+  data.table::setorder(out, position, category)
+  out[, .(position, category, per_game, per_90, n_games, total_minutes)][]
+}
+
+#' Play type label for a WPA ledger payment
+#' @keywords internal
+.wpa_play_type <- function(play_type, role) {
+  data.table::fifelse(
+    role == "own_goal_setup",
+    "Own goal setup",
+    .ng_play_type(play_type, role)
+  )
+}
+
+#' Split each published player-match's wpa_neutral by play type
+#'
+#' Parallels \code{\link{.ng_breakdown}} for the WPA net ledger: splits each
+#' player-match's \code{wpa_neutral} into on-ball / defensive play types, team
+#' pool share, \code{wpa_start} ("Even-start adjustment"), and any unpublished
+#' substitute fold ("Share of unlisted team-mates"). Asserts exact add-up within
+#' \code{tol}.
+#'
+#' @param pay Payment table from \code{attr(wpa_pg, "payments")}.
+#' @param pre_fold \code{wpa_build_ledger()} output before folding, with
+#'   \code{wpa_neutral} and \code{wpa_start}.
+#' @param published Published frame with \code{match_id}, \code{player_id},
+#'   \code{wpa_neutral}.
+#' @param tol Max allowed add-up gap (default 1e-6).
+#' @return data.table: \code{match_id}, \code{player_id}, \code{category},
+#'   \code{value}.
+#' @keywords internal
+.wpa_breakdown <- function(pay, pre_fold, published, tol = 1e-6) {
+  p <- data.table::as.data.table(pay)[!is.na(player_id) & nzchar(as.character(player_id))]
+  p[, `:=`(match_id = as.character(match_id), player_id = as.character(player_id))]
+  p[, category := .wpa_play_type(play_type, role)]
+  named <- p[, .(value = sum(value_own, na.rm = TRUE)), by = .(match_id, player_id, category)]
+
+  pub <- data.table::as.data.table(published)[!is.na(wpa_neutral)]
+  pub <- pub[, .(match_id = as.character(match_id), player_id = as.character(player_id), wpa_neutral)]
+  if (anyDuplicated(pub, by = c("match_id", "player_id"))) {
+    cli::cli_abort("Published frame has more than one row for a (match_id, player_id).")
+  }
+  pre <- data.table::as.data.table(pre_fold)[
+    , .(pre = sum(wpa_neutral, na.rm = TRUE),
+        start_val = sum(wpa_start, na.rm = TRUE)),
+    by = .(match_id = as.character(match_id), player_id = as.character(player_id))
+  ]
+
+  named <- named[pub[, .(match_id, player_id)], on = .(match_id, player_id), nomatch = NULL]
+  fold <- merge(pub, pre, by = c("match_id", "player_id"), all.x = TRUE)
+  fold[is.na(pre), pre := 0]
+  fold[is.na(start_val), start_val := 0]
+  fold[, fold_val := wpa_neutral - pre]
+
+  out <- data.table::rbindlist(list(
+    named,
+    fold[abs(start_val) > 1e-12, .(match_id, player_id, category = "Even-start adjustment", value = start_val)],
+    fold[abs(fold_val) > 1e-12, .(match_id, player_id, category = "Share of unlisted team-mates", value = fold_val)]
+  ), use.names = TRUE)
+
+  chk <- merge(out[, .(tot = sum(value)), by = .(match_id, player_id)],
+               pub[, .(match_id, player_id, wpa_neutral)], by = c("match_id", "player_id"), all.y = TRUE)
+  chk[is.na(tot), tot := 0]
+  gap <- if (nrow(chk)) max(abs(chk$tot - chk$wpa_neutral)) else 0
+  if (!is.finite(gap) || gap > tol) {
+    cli::cli_abort(
+      "WPA play types do not add up to published wpa_neutral (max gap {signif(gap, 3)}).",
+      class = "panna_wpa_breakdown_mismatch"
+    )
+  }
+  out[]
+}
+
+#' Season totals of the WPA play-type breakdown, sorted by numeric bucket
+#'
+#' Mirrors \code{\link{.ng_breakdown_players}} for \code{wpa_neutral}.
+#'
+#' @param bd Output of \code{\link{.wpa_breakdown}}.
+#' @return data.table with \code{bucket}, \code{player_id}, \code{category},
+#'   \code{value}, \code{games}, \code{wpa_neutral}.
+#' @keywords internal
+.wpa_breakdown_players <- function(bd) {
+  b <- data.table::as.data.table(bd)
+  if (!nrow(b)) cli::cli_abort("No WPA breakdown rows to total.")
+  pl <- b[, .(games = data.table::uniqueN(match_id), wpa_neutral = sum(value)), by = player_id]
+  out <- b[, .(value = sum(value)), by = .(player_id, category)]
+  out <- merge(out, pl, by = "player_id")
+  gap <- max(abs(out[, .(s = sum(value), n = wpa_neutral[1]), by = player_id][, s - n]))
+  if (!is.finite(gap) || gap > 1e-6) {
+    cli::cli_abort("Player season WPA totals do not add up ({signif(gap, 3)}).",
+                   class = "panna_wpa_breakdown_mismatch")
+  }
+  out[, bucket := .ng_player_bucket(player_id)]
+  data.table::setcolorder(out, "bucket")
+  data.table::setorder(out, bucket, player_id, category)
+  out[]
+}
+
+#' Position and league baselines for the WPA play-type breakdown
+#' @keywords internal
+.wpa_breakdown_baselines <- function(bd, game_logs) {
+  .ng_breakdown_baselines(bd, game_logs)
+}

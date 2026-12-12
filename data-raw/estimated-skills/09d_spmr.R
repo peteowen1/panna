@@ -56,8 +56,9 @@ opta_dir   <- file.path("..", "pannadata", "data", "opta")
 
 # Plain exists() so a driver's globalenv flag is visible through
 # source(..., local = TRUE) -- same reason as 09c/09_career_panna.
-halflife_seasons <- if (exists("spmr_halflife_seasons")) spmr_halflife_seasons else 1
-ref_season       <- if (exists("spmr_ref_season")) spmr_ref_season else NULL
+halflife_seasons  <- if (exists("spmr_halflife_seasons")) spmr_halflife_seasons else 1
+ref_season        <- if (exists("spmr_ref_season")) spmr_ref_season else NULL
+min_prior_minutes <- if (exists("spmr_min_prior_minutes")) spmr_min_prior_minutes else 900
 
 sr_path <- file.path(cache_opta, "07_seasonal_ratings.rds")
 if (!file.exists(sr_path)) stop("Missing required input: ", sr_path)
@@ -96,8 +97,11 @@ if (file.exists(ms_path)) {
   cat("  WARNING: 01_match_stats.rds absent - coverage floor will NOT apply\n")
 }
 
-cat(sprintf("\n=== Fitting SPMR (halflife %s season(s)) ===\n", halflife_seasons))
-spmr <- fit_spmr(sspm, ref_season = ref_season, halflife_seasons = halflife_seasons)
+cat(sprintf("\n=== Fitting SPMR (halflife %s season(s), min_prior_minutes %s) ===\n",
+            halflife_seasons, min_prior_minutes))
+spmr <- fit_spmr(sspm, ref_season = ref_season,
+                 halflife_seasons = halflife_seasons,
+                 min_prior_minutes = min_prior_minutes)
 
 # Guard the artifact before it is written, not after it is read. career_rapm
 # .parquet shipped untagged and inverted and nothing caught it for 12 days.

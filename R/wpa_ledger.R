@@ -16,27 +16,34 @@
 #' match cancel.
 #'
 #' The engine is [ng_build_ledger()] in its team convention, with the goals-only
-#' rules switched off:
+#' chain rules switched off (`shot_chain = FALSE`, `shot_aftermath = FALSE`):
 #' * `shot_chain` and `shot_aftermath` restart value from 0 goals after a shot,
 #'   which has no meaning in win probability;
-#' * the xGOT split prices a shot's strike as `xgot - xG` **in goals**
-#'   (`R/epv_net_goals.R`, `strike <- xgt - xg0`), so on a win probability row
-#'   it would hand the shooter and the keeper amounts in the wrong units. Shots
-#'   take the single-step rule, as torp's plain configuration does.
+#' * when `actions` carries `xgot` and shot xG (`shot_xg` or `epv`), shot
+#'   strikes and finishes are priced in **WP units** by scaling `(xgot - xG)`
+#'   by `wp_goal_value = H(m + 1) - H(m)` (from `wp_actions$wp_goal_value`, or
+#'   estimated from the shot's WP jump when absent). The shooter receives
+#'   `shot_strike = (xgot - xG) * L` and `shot_finish = wpa - shot_strike`,
+#'   while on defence the keeper earns positive WP for saves (`+xgot * L`) and
+#'   takes blame for goals conceded (`-(1 - xgot) * L`), matching GSAA in WP
+#'   units instead of crediting routine saves with zero goal-conceded blame.
 #'
 #' The engine conserves each match's own total, which for un-centred WPA is the
 #' result minus the opening win chance (the model's first action). The
-#' difference between that opening and `start` -- about +/-0.04 per team, the
-#' home advantage in the model -- is spread across each team's players by
+#' difference between that opening and `start` (about +/-0.04 per team, the
+#' home advantage in the model) is spread across each team's players by
 #' minutes and reported as `wpa_start`.
 #'
 #' @param actions SPADL actions as the net goals ledger takes them
 #'   (`match_id`, `action_id`, `team_id`, `player_id`, `action_type`, `result`,
 #'   `period_id`, `time_seconds`, and optionally `xpass`, `receiver_player_id`,
-#'   `receiver_team_id`). Any `epv_delta` or `xgot` column is ignored.
+#'   `receiver_team_id`, `xgot`, and `shot_xg` or `epv` on shot rows for the
+#'   WP-unit xGOT split). Any existing `epv_delta` column is ignored.
 #' @param wp_actions One row per action: `match_id`, `action_id`, `team_id`,
-#'   `wp` (the acting team's win chance) and `wpa` (its change, in the acting
-#'   team's frame, NOT centred: `add_wp_vars(..., centre = FALSE)`).
+#'   `wp` (the acting team's win chance), `wpa` (its change, in the acting
+#'   team's frame, NOT centred: `add_wp_vars(..., centre = FALSE)`), and
+#'   optionally `wp_goal_value` (`H(m + 1) - H(m)`, attached automatically by
+#'   `add_wp_vars()` for structural WP models).
 #' @param fixtures `match_id`, `home_team_id`, `away_team_id`, `home_score`,
 #'   `away_score`.
 #' @param lineups Lineups as [ng_spread_pools()] and [ng_player_game()] take them.
@@ -69,7 +76,8 @@
 #' @export
 wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
                              start = 0.5, dacts_share = 0, own_goal_credit = 0.25,
-                             own_goal_relief = 0.25, tol = 1e-6, verbose = TRUE) {
+                             own_goal_relief = 0.25, tol = 1e-6,
+                             keep_payments = FALSE, verbose = TRUE) {
   for (nm in c("own_goal_credit", "own_goal_relief")) {
     v <- get(nm)
     if (!is.numeric(v) || length(v) != 1L || is.na(v) || v < 0 || v > 1) {
@@ -90,17 +98,58 @@ wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
   }
 
   a <- data.table::copy(a)
-  # Goals-unit inputs are dropped (see above), and so are any fixture columns the
-  # engine merges in itself, which would otherwise come back as .x / .y.
-  for (col in intersect(c("epv_delta", "xgot", "epv", "shot_xg", "home_team_id",
-                          "away_team_id", "is_home"), names(a))) a[, (col) := NULL]
-  a[w, epv_delta := i.wpa, on = c("match_id", "action_id")]
+  # Preserve shot-level xG and xGOT for the WP-unit shot split (strike =
+  # (xgot - xG) * L, finish = wpa - strike, where L = H(m + 1) - H(m)).
+  # Drop goal-unit epv_delta, non-shot epv, shot_xg (which triggers goals-unit
+  # aftermath in .ng_credit_terms_team), and fixture columns the engine merges.
+  shot_xg_in <- rep(NA_real_, nrow(a))
+  if ("shot_xg" %in% names(a)) shot_xg_in <- as.numeric(a$shot_xg)
+  if ("epv" %in% names(a)) {
+    epv_in <- as.numeric(a$epv)
+    use_epv <- a$action_type == "shot" & !is.finite(shot_xg_in) & is.finite(epv_in)
+    shot_xg_in[use_epv] <- epv_in[use_epv]
+  }
+  xgot_in <- if ("xgot" %in% names(a)) as.numeric(a$xgot) else rep(NA_real_, nrow(a))
+
+  for (col in intersect(c("epv_delta", "xgot", "epv", "shot_xg", "shot_scale",
+                          "home_team_id", "away_team_id", "is_home"), names(a))) {
+    a[, (col) := NULL]
+  }
+  a[w, `:=`(epv_delta = i.wpa, .wp_pre = i.wp), on = c("match_id", "action_id")]
+  if ("wp_goal_value" %in% names(w)) {
+    a[w, shot_scale := as.numeric(i.wp_goal_value), on = c("match_id", "action_id")]
+  }
   n_miss <- sum(is.na(a$epv_delta))
   if (n_miss > 0) {
     cli::cli_abort(c(
       "{n_miss} action{?s} have no WPA in {.arg wp_actions}.",
       "i" = "Every action needs one: a missing change would leave its value booked to nobody."))
   }
+
+  has_shot_split <- any(a$action_type == "shot" & is.finite(shot_xg_in) & is.finite(xgot_in))
+  if (has_shot_split) {
+    a[, epv := data.table::fifelse(action_type == "shot", shot_xg_in, NA_real_)]
+    a[, xgot := data.table::fifelse(action_type == "shot", xgot_in, NA_real_)]
+    if (!"shot_scale" %in% names(a)) {
+      # Fallback WP leverage L = H(m + 1) - H(m) when wp_goal_value is not on wp_actions.
+      a[, shot_scale := NA_real_]
+      is_sh <- a$action_type == "shot" & is.finite(a$epv) & is.finite(a$xgot)
+      is_gl <- is_sh & (a$result %in% "success")
+      is_ms <- is_sh & !(a$result %in% "success")
+      a[is_gl, shot_scale := data.table::fifelse(
+        (1 - epv) > 0.05 & epv_delta > 0,
+        pmin(pmax(epv_delta / (1 - epv), 0), 1),
+        pmin(pmax(1 - .wp_pre, 0), 1)
+      )]
+      a[is_ms, shot_scale := data.table::fifelse(
+        epv > 0.03 & epv_delta < 0,
+        pmin(pmax(-epv_delta / epv, 0), 1),
+        pmin(pmax(.wp_pre * (1 - .wp_pre), 0), 0.5)
+      )]
+    }
+    a[is.finite(shot_scale), shot_scale := pmax(shot_scale, 0)]
+  }
+  a[, .wp_pre := NULL]
 
   # Each match: result, opening win chance (home frame), and the identity the
   # engine conserves. Centred WPA (add_wp_vars()'s default) breaks the identity,
@@ -127,9 +176,19 @@ wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
       "i" = "First: {.val {bad$match_id[1]}}."))
   }
 
-  pay <- ng_build_ledger(a, adj = adj, fixtures = fx[, .(match_id, home_team_id, away_team_id)],
+  # Collecting a loose/overhit ball (Opta type 52 = Keeper Pick-Up) is not an
+  # individual defensive steal: route the opponent's failed-pass turnover to
+  # pool_def rather than paying the keeper 70% solo defender credit on every
+  # overhit cross or through ball.
+  adj_wpa <- adj
+  if (!is.null(adj_wpa) && all(c("next_type_id", "next_player_id") %in% names(adj_wpa))) {
+    adj_wpa <- data.table::copy(data.table::as.data.table(adj_wpa))
+    adj_wpa[next_type_id == 52L, next_player_id := NA_character_]
+  }
+
+  pay <- ng_build_ledger(a, adj = adj_wpa, fixtures = fx[, .(match_id, home_team_id, away_team_id)],
                          lineups = lineups, convention = "team", shot_chain = FALSE,
-                         shot_aftermath = FALSE, verbose = FALSE)
+                         shot_aftermath = FALSE, penalty_credit = FALSE, verbose = FALSE)
   pay <- .wpa_own_goal_setup(pay, a, share = own_goal_credit, relief = own_goal_relief, verbose = verbose)
   pay <- ng_spread_pools(pay, a, lineups, dacts_share = dacts_share, verbose = FALSE)
   pg <- data.table::as.data.table(ng_player_game(pay, lineups, verbose = FALSE))
@@ -196,6 +255,7 @@ wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
       "its result minus {start}; opening win chance {round(min(fx$open_home), 3)}-{round(max(fx$open_home), 3)} (home)."))
   }
   data.table::setattr(pg, "targets", tg[])
+  if (isTRUE(keep_payments)) data.table::setattr(pg, "payments", pay[])
   pg[]
 }
 

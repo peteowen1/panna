@@ -161,7 +161,7 @@ test_that("add_wp_vars with a structural model: raw match total = result minus o
   expect_equal(sum(home_frame), res_home - open_home, tolerance = 1e-6)
 })
 
-test_that("team_agnostic zeroes the XI gap as well as the Elo gap", {
+test_that("team_agnostic zeroes the XI gap as well as the Elo gap and centers to mean(y)", {
   skip_if_not_installed("xgboost")
   d <- wps_fx(n_match = 150L)
   d[, xi_diff := elo_diff / 100 + stats::rnorm(.N, 0, 0.1)]
@@ -171,9 +171,64 @@ test_that("team_agnostic zeroes the XI gap as well as the Elo gap", {
                                   epv = 0, elo_diff = c(0, 300, -300), xi_diff = c(0, 3, -3))
   ag <- predict_wp(m, probe, team_agnostic = TRUE)
   expect_equal(ag[2], ag[1], tolerance = 1e-9); expect_equal(ag[3], ag[1], tolerance = 1e-9)
-  # Same as scoring an explicitly even match.
+  # Centered team_agnostic mean matches training home outcome mean cleanly.
+  pa_all <- predict_wp(m, d, team_agnostic = TRUE)
+  pa_home <- data.table::fifelse(d$is_home == 1L, pa_all, 1 - pa_all)
+  y_home <- data.table::fifelse(d$is_home == 1L, d$wp_label, 1 - d$wp_label)
+  expect_equal(mean(pa_home), mean(y_home), tolerance = 1e-3)
+  # With center_agnostic = FALSE, team_agnostic matches scoring an explicitly even match.
+  m0 <- suppressMessages(train_wp_structural(d, nrounds = 30L, nfolds = 2L,
+                                             extra_features = "xi_diff", center_agnostic = FALSE))
   even <- data.table::copy(probe[1])
-  expect_equal(predict_wp(m, even), ag[1], tolerance = 1e-9)
+  expect_equal(predict_wp(m0, even), predict_wp(m0, probe, team_agnostic = TRUE)[1], tolerance = 1e-9)
+})
+
+test_that("stoppage_seconds feature and 90+ EPV mixture damping reduce late threat impact", {
+  skip_if_not_installed("xgboost")
+  d <- wps_fx(n_match = 120L)
+  m <- suppressMessages(train_wp_structural(d, nrounds = 30L, nfolds = 2L, epv_stoppage_tau = 180))
+  expect_true("stoppage_seconds" %in% m$feature_names)
+  # Compare EPV lift at 90+0 vs 90+6 (360s past 90:00) with identical scoreboard state
+  base_row <- data.table::data.table(
+    match_id = "p", team_id = "H", period_id = 2L, time_seconds = c(5400, 5760),
+    time_remaining = 0, score_diff = 0, red_card_diff = 0L,
+    is_second_half = 1L, is_extra_time = 0L, is_home = 1L,
+    epv = 0, elo_diff = 0
+  )
+  threat_row <- data.table::copy(base_row)[, epv := 0.25]
+  lift_0 <- predict_wp(m, threat_row)[1] - predict_wp(m, base_row)[1]
+  lift_6 <- predict_wp(m, threat_row)[2] - predict_wp(m, base_row)[2]
+  expect_gt(lift_0, 0)
+  expect_lt(lift_6, lift_0)
+})
+
+test_that("3-way structural WP predicts (P_H, P_D, P_A), xPts, and neutral collapse cleanly", {
+  skip_if_not_installed("xgboost")
+  d <- wps_fx(n_match = 200L)
+  m3 <- suppressMessages(train_wp_structural_3way(d, nrounds = 40L, nfolds = 2L))
+  expect_s3_class(m3, "panna_wp_structural_3way")
+  pr <- predict_wp_structural_3way(m3, d)
+  expect_equal(pr$p_home + pr$p_draw + pr$p_away, rep(1, nrow(d)), tolerance = 1e-9)
+  expect_true(all(pr$p_home >= 0 & pr$p_draw >= 0 & pr$p_away >= 0))
+  expect_equal(pr$xpts_home, 3 * pr$p_home + pr$p_draw, tolerance = 1e-12)
+  expect_equal(pr$xpts_away, 3 * pr$p_away + pr$p_draw, tolerance = 1e-12)
+  expect_equal(pr$wp_home, pr$p_home + 0.5 * pr$p_draw, tolerance = 1e-12)
+  expect_equal(predict_wp(m3, d), pr$wp, tolerance = 1e-12)
+  # Sanity: a 3-0 home lead at 85' must have high P_H and low P_A (catches matrix transpose bugs)
+  lead_probe <- data.table::data.table(
+    match_id = "p", team_id = "H", period_id = 2L, time_seconds = 5100,
+    time_remaining = 0.05, score_diff = 3, red_card_diff = 0L,
+    is_second_half = 1L, is_extra_time = 0L, is_home = 1L, epv = 0, elo_diff = 0
+  )
+  pr_lead <- predict_wp_structural_3way(m3, lead_probe)
+  expect_gt(pr_lead$p_home, 0.85)
+  expect_lt(pr_lead$p_away, 0.05)
+  # Agnostic calibration matches class proportions on training data
+  pr_a <- predict_wp_structural_3way(m3, d, team_agnostic = TRUE)
+  y_home <- data.table::fifelse(d$is_home == 1L, d$wp_label, 1 - d$wp_label)
+  expect_equal(mean(pr_a$p_home), mean(y_home > 0.75), tolerance = 5e-3)
+  expect_equal(mean(pr_a$p_draw), mean(y_home >= 0.25 & y_home <= 0.75), tolerance = 5e-3)
+  expect_equal(mean(pr_a$p_away), mean(y_home < 0.25), tolerance = 5e-3)
 })
 
 test_that("ng_fold_unpublished folds any value columns and keeps team totals", {
