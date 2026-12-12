@@ -208,3 +208,94 @@ test_that("an own goal pays a share of the scoring side's gain to its last playe
   expect_equal(p2[, sum(wpa_neutral), by = team_id]$V1, p0[, sum(wpa_neutral), by = team_id]$V1, tolerance = 1e-12)
   expect_equal(p2$wpa_own + p2$wpa_won + p2$wpa_shared, p2$wpa_neutral, tolerance = 1e-12)
 })
+
+test_that("defensive-foul penalty clears taker turnover bonus and reprices (88.5, 50) at PENALTY_XG", {
+  # Away defender a2 commits handball/foul (action 3, fail, wpa = -0.20 in A frame -> +0.20 H).
+  # Home taker h3 scores penalty from (88.5, 50.0) without is_penalty flag, raw epv = 0.5165,
+  # xgot = 0.85, L = 0.50, wpa = +0.20 in H frame.
+  # Action 1 (H pass +0.10), Action 2 (A pass +0.04 -> -0.04 H), Action 3 (A foul -0.20 -> +0.20 H),
+  # Action 4 (H pen goal +0.20). Home total = 0.10 - 0.04 + 0.20 + 0.20 = 0.46 = 1 - 0.54.
+  act <- data.frame(
+    match_id = "m1", action_id = 1:4,
+    team_id = c("H", "A", "A", "H"), player_id = c("h1", "a1", "a2", "h3"),
+    action_type = c("pass", "pass", "foul", "shot"),
+    result = c("success", "success", "fail", "success"),
+    period_id = 1L, time_seconds = c(10, 20, 30, 40),
+    start_x = c(50, 50, 12, 88.5), start_y = c(50, 50, 50, 50.0),
+    epv = c(NA, NA, NA, 0.5165), xgot = c(NA, NA, NA, 0.85),
+    true_possession_change = c(FALSE, FALSE, TRUE, FALSE),
+    true_next_player = c(NA, NA, "h3", NA),
+    gap_player_id = NA_character_,
+    stringsAsFactors = FALSE
+  )
+  wp <- data.frame(
+    match_id = "m1", action_id = 1:4, team_id = c("H", "A", "A", "H"),
+    wp = c(0.54, 0.40, 0.36, 0.80), wpa = c(0.10, 0.04, -0.20, 0.20),
+    wp_goal_value = rep(0.50, 4), stringsAsFactors = FALSE
+  )
+  lu <- wpa_fx_lineup()
+  lu$position <- ifelse(lu$player_id %in% c("h11", "a11"), "Goalkeeper", "Midfielder")
+  pg <- wpa_build_ledger(act, wp, wpa_fx_fixtures(), lu, keep_payments = TRUE, verbose = FALSE)
+  pay <- attr(pg, "payments")
+
+  # Taker h3 gets ZERO defender credit on a2's defensive foul (action 3)
+  expect_equal(sum(pay[action_id == 3L & player_id == "h3", value_own]), 0, tolerance = 1e-12)
+  # Penalty shot strike is priced at PENALTY_XG (0.7694), not stale 0.5165
+  expected_strike <- (0.85 - PENALTY_XG) * 0.50 * 0.90
+  expect_equal(pg[player_id == "h3", wpa_shot_strike], expected_strike, tolerance = 1e-12)
+  # Exact zero-sum conservation
+  expect_equal(pg[, sum(wpa_neutral), by = team_id][order(team_id), V1], c(-0.5, 0.5), tolerance = 1e-12)
+  expect_equal(pg$wpa_own + pg$wpa_won + pg$wpa_shared, pg$wpa_neutral, tolerance = 1e-12)
+})
+
+test_that("fouled-player penalty routes repriced PENALTY_XG WP lift to the fouled player", {
+  # Action 3: H player h2 wins penalty foul (success, +0.16); Action 4: h3 scores pen (+0.24).
+  # Raw epv = 0.5165 -> shift_wp = (PENALTY_XG - 0.5165) * 0.50.
+  act <- data.frame(
+    match_id = "m1", action_id = 1:4,
+    team_id = c("H", "A", "H", "H"), player_id = c("h1", "a1", "h2", "h3"),
+    action_type = c("pass", "pass", "foul", "shot"),
+    result = c("success", "success", "success", "success"),
+    period_id = 1L, time_seconds = c(10, 20, 30, 40),
+    start_x = c(50, 50, 88, 88.5), start_y = c(50, 50, 50, 50.0),
+    epv = c(NA, NA, NA, 0.5165), xgot = c(NA, NA, NA, 0.85),
+    stringsAsFactors = FALSE
+  )
+  wp <- data.frame(
+    match_id = "m1", action_id = 1:4, team_id = c("H", "A", "H", "H"),
+    wp = c(0.54, 0.40, 0.60, 0.76), wpa = c(0.10, 0.04, 0.16, 0.24),
+    wp_goal_value = rep(0.50, 4), stringsAsFactors = FALSE
+  )
+  pg <- wpa_build_ledger(act, wp, wpa_fx_fixtures(), wpa_fx_lineup(), verbose = FALSE)
+  shift_wp <- (PENALTY_XG - 0.5165) * 0.50
+  expect_equal(pg[player_id == "h2", wpa_actor], (0.16 + shift_wp) * 0.90, tolerance = 1e-12)
+  expect_equal(pg[, sum(wpa_neutral), by = team_id][order(team_id), V1], c(-0.5, 0.5), tolerance = 1e-12)
+  expect_equal(pg$wpa_own + pg$wpa_won + pg$wpa_shared, pg$wpa_neutral, tolerance = 1e-12)
+})
+
+test_that("straight red card attributes WP loss directly to sent-off player with exact conservation", {
+  # Action 2: Away player a1 wins foul (+0.12 in A frame = -0.12 H) drawing red card on Home h4.
+  # Action 3: Away player a1 takes the resulting free kick (first action after red card!).
+  # Home total = 0.10 - 0.12 + 0.02 + 0.46 = 0.46 = 1 - 0.54.
+  act <- data.frame(
+    match_id = "m1", action_id = 1:4,
+    team_id = c("H", "A", "A", "H"), player_id = c("h1", "a1", "a1", "h3"),
+    action_type = c("pass", "foul", "shot", "shot"),
+    result = c("success", "success", "fail", "success"),
+    period_id = 2L, time_seconds = c(2900, 2916, 3296, 3400),
+    stringsAsFactors = FALSE
+  )
+  wp <- data.frame(
+    match_id = "m1", action_id = 1:4, team_id = c("H", "A", "A", "H"),
+    wp = c(0.54, 0.36, 0.48, 0.54), wpa = c(0.10, 0.12, -0.02, 0.46),
+    red_card = c(0L, 0L, 1L, 0L),
+    red_card_team_id = c(NA_character_, NA_character_, "H", NA_character_),
+    red_card_player_id = c(NA_character_, NA_character_, "h4", NA_character_),
+    stringsAsFactors = FALSE
+  )
+  pg <- wpa_build_ledger(act, wp, wpa_fx_fixtures(), wpa_fx_lineup(), verbose = FALSE)
+  expect_equal(pg[player_id == "h4", wpa_red_card], -0.12, tolerance = 1e-12)
+  expect_equal(pg[player_id == "h4", wpa_own], -0.12, tolerance = 1e-12)
+  expect_equal(pg[, sum(wpa_neutral), by = team_id][order(team_id), V1], c(-0.5, 0.5), tolerance = 1e-12)
+  expect_equal(pg$wpa_own + pg$wpa_won + pg$wpa_shared, pg$wpa_neutral, tolerance = 1e-12)
+})

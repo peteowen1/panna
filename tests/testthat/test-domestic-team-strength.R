@@ -259,6 +259,25 @@ test_that("a constant column contributes zero (no NaN from sd=0), not an error",
   expect_false(anyNA(out$tiento))
 })
 
+test_that("default Tiento weights use 0.15 Panna / 0.35 Elo / 0.25 PSR / 0.25 SPMR with clean fallback", {
+  e <- .dts_source_only()
+  expect_equal(e$TIENTO_WEIGHTS, c(panna = 0.15, elo = 0.35, psr = 0.25, spmr = 0.25))
+  expect_equal(e$TIENTO_WEIGHTS_FALLBACK, c(panna = 0.25, elo = 0.40, psr = 0.35))
+  dt_with <- data.table::data.table(
+    team = c("A", "B", "C"),
+    panna = c(2, 0, -2), elo = c(1600, 1500, 1400),
+    psr = c(1, 0, -1), spmr = c(1.5, 0, -1.5)
+  )
+  out_with <- e$.compute_tiento(dt_with)
+  expect_equal(out_with[team == "A", rank_tiento], 1L)
+  expect_equal(out_with[team == "B", tiento], 0, tolerance = 1e-12)
+  # Fallback when spmr column is absent
+  dt_no <- dt_with[, .(team, panna, elo, psr)]
+  out_no <- e$.compute_tiento(dt_no)
+  out_exp <- e$.compute_tiento(dt_no, weights = c(panna = 0.25, elo = 0.40, psr = 0.35))
+  expect_equal(out_no$tiento, out_exp$tiento, tolerance = 1e-12)
+})
+
 # ============================================================
 # .validate_domestic_strength() -- mutation-tested guards
 # ============================================================

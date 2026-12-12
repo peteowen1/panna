@@ -221,3 +221,35 @@ test_that("build_epr_from_net_goals centres ng_offensive/ng_defensive with true 
   expect_gt(res[player_id == "f1", epr_offensive], res[player_id == "f2", epr_offensive])
   expect_gt(res[player_id == "d1", epr_defensive], res[player_id == "d2", epr_defensive])
 })
+
+test_that("build_epr_from_net_goals defaults to half_life=600, supports verbose=TRUE and external/PSR offsets", {
+  skip_if_not_installed("glmnet")
+  skip_if_not_installed("Matrix")
+  expect_equal(eval(formals(build_epr_from_net_goals)$half_life), 600)
+  set.seed(202)
+  n_m <- 20L
+  dates <- as.Date("2025-01-01") + seq_len(n_m) * 4L
+  gl <- data.table::rbindlist(lapply(seq_len(n_m), function(i) {
+    data.table::data.table(
+      match_id = sprintf("m%02d", i), match_date = dates[i],
+      league = c("ENG", "ENG", "SCO", "SCO"), season = "2024-2025",
+      player_id = c("p1", "p2", "p3", "p4"), player_name = c("P1", "P2", "P3", "P4"),
+      position = "Midfielder", total_minutes = 90,
+      ng_offensive = c(0.10, -0.05, 0.10, -0.05) + stats::rnorm(4, 0, 0.01),
+      ng_defensive = c(0.05, -0.02, 0.05, -0.02) + stats::rnorm(4, 0, 0.01)
+    )
+  }))
+  # verbose = TRUE must NOT crash with %d format error on non-integer decay = 600 / log(2)
+  expect_no_error(capture.output(
+    res_v <- build_epr_from_net_goals(gl, ref_date = as.Date("2025-08-01"), verbose = TRUE)
+  ))
+  expect_equal(nrow(res_v), 4L)
+
+  # External single-offset table (PSR / RAPM style) end-adds cleanly
+  ext_off <- data.table::data.table(league = c("EPL", "Scottish_Premiership"), offset = c(0.0, -0.08))
+  res_off <- build_epr_from_net_goals(gl, ref_date = as.Date("2025-08-01"), league_offsets = ext_off)
+  expect_true("epr_league_offset" %in% names(res_off))
+  expect_equal(res_off[player_id == "p1", epr_league_offset], 0, tolerance = 1e-9)
+  expect_equal(res_off[player_id == "p3", epr_league_offset], -0.08, tolerance = 1e-9)
+  expect_equal(res_off$epr, res_off$epr_offensive + res_off$epr_defensive, tolerance = 1e-9)
+})

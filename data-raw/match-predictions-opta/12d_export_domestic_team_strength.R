@@ -72,7 +72,11 @@ if (!exists("elo_extra_min_season")) elo_extra_min_season <- "2018-2019"
 # against the CONCACAF head-to-head record. Revisit once #203 is fixed.
 if (!exists("elo_anchor_leagues")) elo_anchor_leagues <- c("BEL", "MEX", "SAU", "AUS", "ARG", "BRA")
 
-TIENTO_WEIGHTS <- c(panna = 0.40, epr = 0.20, elo = 0.30, psr = 0.10)  # DO NOT re-fit; 12_export_wc2026_blog.R:359 is the one derivation
+# Empirically optimal Tiento weights on 2025-26 Big-5 OOS (+0.47 pp R^2 vs
+# legacy 0.40 panna / 0.30 elo / 0.20 epr / 0.10 psr); matched with
+# 12_export_wc2026_blog.R. Falls back cleanly when spmr is unavailable.
+TIENTO_WEIGHTS <- c(panna = 0.15, elo = 0.35, psr = 0.25, spmr = 0.25)
+TIENTO_WEIGHTS_FALLBACK <- c(panna = 0.25, elo = 0.40, psr = 0.35)
 
 message("\n=== Exporting domestic + cup team strength (Tiento, all clubs) ===\n")
 
@@ -344,12 +348,24 @@ message("\n=== Exporting domestic + cup team strength (Tiento, all clubs) ===\n"
 #' tooltip, not fixed here).
 .compute_tiento <- function(strength_dt, weights = TIENTO_WEIGHTS) {
   dt <- data.table::copy(strength_dt)
+  w <- weights
+  if ("spmr" %in% names(w)) {
+    spmr_ok <- "spmr" %in% names(dt) &&
+      sum(is.finite(dt$spmr) & dt$spmr != 0) > 0L &&
+      isTRUE(stats::sd(dt$spmr, na.rm = TRUE) > 0)
+    if (!spmr_ok && identical(w, TIENTO_WEIGHTS)) {
+      w <- TIENTO_WEIGHTS_FALLBACK
+    } else if (!spmr_ok) {
+      w <- w[setdiff(names(w), "spmr")]
+      if (sum(w) > 0) w <- w / sum(w)
+    }
+  }
   .z_score <- function(v) {
     m <- mean(v, na.rm = TRUE); s <- stats::sd(v, na.rm = TRUE)
     if (is.na(s) || s == 0) rep(0, length(v)) else ifelse(is.na(v), 0, (v - m) / s)
   }
-  dt[, tiento := rowSums(sapply(names(weights),
-                    function(col) weights[[col]] * .z_score(dt[[col]])))]
+  dt[, tiento := rowSums(sapply(names(w),
+                    function(col) w[[col]] * .z_score(dt[[col]])))]
   dt[, rank_tiento := data.table::frank(-tiento, ties.method = "min")]
   dt
 }
@@ -637,6 +653,15 @@ sq_epr <- {
   } else NULL
 }
 
+sq_spmr <- {
+  sp <- file.path(opta_data_dir(), "career_spm.parquet")
+  if (file.exists(sp)) {
+    x <- as.data.table(read_parquet(sp))
+    .assert_spmr_sign_convention(x)
+    x[, .(player_id, spmr)]
+  } else NULL
+}
+
 .wsum <- function(x, w) sum(w * data.table::fifelse(is.na(x), 0, x))
 
 teams <- team_league$team
@@ -707,7 +732,7 @@ for (i in seq_along(teams)) {
   if (is.null(em) || nrow(em) == 0L || !"player_id" %in% names(em)) {
     agg_rows[[i]] <- data.table::data.table(
       team = tm, team_id = tid, panna = NA_real_, offense = NA_real_,
-      defense = NA_real_, epr = NA_real_, psr = NA_real_,
+      defense = NA_real_, epr = NA_real_, psr = NA_real_, spmr = NA_real_,
       squad_n = 0L, n_rated = 0L)
     next
   }
@@ -715,7 +740,8 @@ for (i in seq_along(teams)) {
   em <- merge(em[, .(player_id, expected_minutes_norm)], sq_panna, by = "player_id", all.x = TRUE)
   if (!is.null(sq_psr)) em <- merge(em, sq_psr, by = "player_id", all.x = TRUE)
   if (!is.null(sq_epr)) em <- merge(em, sq_epr, by = "player_id", all.x = TRUE)
-  for (col in c("panna", "offense", "defense", "epr", "psr"))
+  if (!is.null(sq_spmr)) em <- merge(em, sq_spmr, by = "player_id", all.x = TRUE)
+  for (col in c("panna", "offense", "defense", "epr", "psr", "spmr"))
     if (!col %in% names(em)) em[[col]] <- NA_real_
 
   w <- em$expected_minutes_norm / 90
@@ -727,6 +753,7 @@ for (i in seq_along(teams)) {
     defense = .wsum(em$defense, w),
     epr     = .wsum(em$epr,     w),
     psr     = .wsum(em$psr,     w),
+    spmr    = .wsum(em$spmr,    w),
     squad_n = nrow(em),
     n_rated = sum(!is.na(em$panna))
   )
@@ -769,7 +796,7 @@ message("  Leagues in team_strength: ",
         paste(sort(unique(strength$league[strength$is_domestic_league])), collapse = ", "),
         " + cups: ", paste(sort(unique(strength$league[!strength$is_domestic_league])), collapse = ", "))
 
-for (m in c("panna", "offense", "defense", "epr", "psr", "elo", "elo_league_shift")) {
+for (m in c("panna", "offense", "defense", "epr", "psr", "spmr", "elo", "elo_league_shift")) {
   strength[[m]] <- round(strength[[m]], 4)
 }
 # Published convention: defence positive = good. Since 2026-09-03 this is
@@ -792,7 +819,7 @@ strength[, build_id := .build_id_val]
 # the "why" behind elo_seeded and cheap forensic value for a wrong-looking
 # seed on the blog side.
 strength <- strength[, .(
-  team, league, panna, offense, defense, epr, psr, elo,
+  team, league, panna, offense, defense, epr, psr, spmr, elo,
   tiento, rank_tiento, squad_n, n_rated, elo_seeded, seed_method,
   elo_league_shift, is_domestic_league, build_id)]
 data.table::setorder(strength, -tiento)

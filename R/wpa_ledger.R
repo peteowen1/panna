@@ -61,6 +61,16 @@
 #'   full removal). Default 0.25; 0 gives the old split.
 #' @param tol Largest allowed gap between a team's total and its target, and
 #'   between the engine's match total and (result - opening win chance).
+#' @param penalty_credit Route penalty-winning WP cleanly to fouled players,
+#'   pool defensive-foul penalty wins (clearing `winner_id` so the penalty
+#'   taker does not receive a phantom turnover-winner bonus), and reprice
+#'   penalty-spot `(88.5, 50.0)` kicks at `PENALTY_XG` in `shot_scale` WP units
+#'   when `is_penalty` is missing. Default `TRUE`.
+#' @param red_card_credit Attribute red-card WP swings directly to the sent-off
+#'   player (role `red_card`, routed into `wpa_own`) without altering match or
+#'   team conservation. Default `TRUE`.
+#' @param keep_payments If `TRUE`, attach per-action payments table as
+#'   attribute `payments`. Default `FALSE`.
 #' @param verbose Print a summary. Default `TRUE`.
 #'
 #' @return One row per player-match: `wpa_neutral` (the ledger value),
@@ -77,6 +87,7 @@
 wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
                              start = 0.5, dacts_share = 0, own_goal_credit = 0.25,
                              own_goal_relief = 0.25, tol = 1e-6,
+                             penalty_credit = TRUE, red_card_credit = TRUE,
                              keep_payments = FALSE, verbose = TRUE) {
   for (nm in c("own_goal_credit", "own_goal_relief")) {
     v <- get(nm)
@@ -119,6 +130,14 @@ wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
   if ("wp_goal_value" %in% names(w)) {
     a[w, shot_scale := as.numeric(i.wp_goal_value), on = c("match_id", "action_id")]
   }
+  for (rc_col in intersect(c("red_card", "red_card_team_id", "red_card_player_id"), names(w))) {
+    if (!rc_col %in% names(a)) {
+      a[w, (rc_col) := get(paste0("i.", rc_col)), on = c("match_id", "action_id")]
+    }
+  }
+  if (!is.null(attr(wp_actions, "red_card_events")) && is.null(attr(a, "red_card_events"))) {
+    data.table::setattr(a, "red_card_events", attr(wp_actions, "red_card_events"))
+  }
   n_miss <- sum(is.na(a$epv_delta))
   if (n_miss > 0) {
     cli::cli_abort(c(
@@ -126,14 +145,17 @@ wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
       "i" = "Every action needs one: a missing change would leave its value booked to nobody."))
   }
 
+  has_shot_xg <- any(a$action_type == "shot" & is.finite(shot_xg_in))
   has_shot_split <- any(a$action_type == "shot" & is.finite(shot_xg_in) & is.finite(xgot_in))
-  if (has_shot_split) {
+  if (has_shot_xg) {
     a[, epv := data.table::fifelse(action_type == "shot", shot_xg_in, NA_real_)]
-    a[, xgot := data.table::fifelse(action_type == "shot", xgot_in, NA_real_)]
+    if (has_shot_split) {
+      a[, xgot := data.table::fifelse(action_type == "shot", xgot_in, NA_real_)]
+    }
     if (!"shot_scale" %in% names(a)) {
       # Fallback WP leverage L = H(m + 1) - H(m) when wp_goal_value is not on wp_actions.
       a[, shot_scale := NA_real_]
-      is_sh <- a$action_type == "shot" & is.finite(a$epv) & is.finite(a$xgot)
+      is_sh <- a$action_type == "shot" & is.finite(a$epv)
       is_gl <- is_sh & (a$result %in% "success")
       is_ms <- is_sh & !(a$result %in% "success")
       a[is_gl, shot_scale := data.table::fifelse(
@@ -150,6 +172,7 @@ wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
     a[is.finite(shot_scale), shot_scale := pmax(shot_scale, 0)]
   }
   a[, .wp_pre := NULL]
+  data.table::setattr(a, "is_wp_ledger", TRUE)
 
   # Each match: result, opening win chance (home frame), and the identity the
   # engine conserves. Centred WPA (add_wp_vars()'s default) breaks the identity,
@@ -188,7 +211,8 @@ wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
 
   pay <- ng_build_ledger(a, adj = adj_wpa, fixtures = fx[, .(match_id, home_team_id, away_team_id)],
                          lineups = lineups, convention = "team", shot_chain = FALSE,
-                         shot_aftermath = FALSE, penalty_credit = FALSE, verbose = FALSE)
+                         shot_aftermath = FALSE, penalty_credit = penalty_credit,
+                         red_card_credit = red_card_credit, verbose = FALSE)
   pay <- .wpa_own_goal_setup(pay, a, share = own_goal_credit, relief = own_goal_relief, verbose = verbose)
   pay <- ng_spread_pools(pay, a, lineups, dacts_share = dacts_share, verbose = FALSE)
   pg <- data.table::as.data.table(ng_player_game(pay, lineups, verbose = FALSE))
@@ -228,7 +252,8 @@ wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
   own_r <- setdiff(roles, c(shared_r, won_r))
   # Named so a new engine role is a decision, not a silent default into `own`.
   own_known <- c("actor", "receiver", "shooter", "stopper_rebound",
-                 "shot_strike", "shot_finish", "shot_aftermath", "own_goal_setup")
+                 "shot_strike", "shot_finish", "shot_aftermath", "own_goal_setup",
+                 "red_card")
   if (length(unk <- setdiff(own_r, own_known))) {
     cli::cli_abort("WPA ledger: role{?s} {.val {unk}} not assigned to own, won or shared; add {?it/them} in {.fn wpa_build_ledger}.")
   }

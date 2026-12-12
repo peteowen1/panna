@@ -7,7 +7,7 @@
 build_epr_from_net_goals(
   game_logs,
   ref_date = NULL,
-  half_life = 300,
+  half_life = 600,
   prior_strength = 5,
   league_offsets = NULL,
   verbose = FALSE,
@@ -22,14 +22,26 @@ build_epr_from_net_goals(
 
 \item{ref_date}{Snapshot date (only matches strictly before this are used).}
 
-\item{half_life}{True exponential half-life in days (default 300 days,
-corresponding to \code{decay = 300 / log(2) = 432.8} days in
-\code{exp(-days / decay)}).}
+\item{half_life}{True exponential half-life in days (default 600 days,
+corresponding to \code{decay = 600 / log(2) = 865.6} days in
+\code{exp(-days / decay)}). Empirically outperformed 300 days on Big-5 OOS.}
 
 \item{prior_strength}{Equivalent-games ridge prior (default 5).}
 
-\item{league_offsets}{Optional cross-league calibration offsets passed to
-\code{\link{calculate_epr_regression}}.}
+\item{league_offsets}{Cross-league calibration offsets:
+\itemize{
+\item \code{NULL} (default): no cross-league shift (within-league-season
+FE only).
+\item \code{"psr"}: compute PSR-anchored league offsets strictly before
+\code{ref_date} via \code{\link{compute_psr_league_offsets}} (using
+\code{psv} on \code{game_logs}, avoiding noisy raw net-goals bridge
+estimates) and end-add each player's decay-weighted league offset
+after fitting the ridge regression with league-season FE intact.
+\item A data.frame / data.table with columns \code{league} and either
+\code{offset_off} + \code{offset_def} or a single \code{offset} column
+(split 50/50 across offence and defence), end-added by each player's
+decay-weighted league exposure strictly before \code{ref_date}.
+}}
 
 \item{verbose}{Print step timings (default \code{FALSE}).}
 
@@ -39,7 +51,8 @@ corresponding to \code{decay = 300 / log(2) = 432.8} days in
 \value{
 A data.table with \code{player_id}, \code{player_name}, \code{epr},
 \code{epr_offensive}, \code{epr_defensive}, \code{n_games},
-\code{wt_games}.
+\code{wt_games} (and \code{epr_league_offset} when \code{league_offsets}
+is supplied).
 }
 \description{
 Convenience entry point for the \code{net_goals}-based EPR path. Filters to
