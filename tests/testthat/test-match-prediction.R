@@ -666,6 +666,73 @@ test_that("supplement_played_lineups reads parquet path and repairs single-sided
 })
 
 
+test_that("supplement_played_lineups gives the same rows from a parquet path as from a data frame", {
+  skip_if_not_installed("arrow")
+
+  xi <- function(mid, side, ids, starter = TRUE, sub_on = 0) {
+    data.frame(
+      match_id = mid, match_date = "2026-09-12Z",
+      player_id = ids, player_name = toupper(ids),
+      team_id = paste0("t_", side), team_name = paste("Team", side),
+      team_position = side, position = "Midfielder",
+      is_starter = starter, sub_on_minute = sub_on,
+      competition = "X", stringsAsFactors = FALSE
+    )
+  }
+  # Many matches so the file spans several row groups; the played ones are
+  # spread across them. m05 carries a duplicated starter whose two copies
+  # differ (first copy must win), a starter with NA is_starter, a used sub and
+  # a bench player. m09 is in the base with the home side only.
+  supp <- do.call(rbind, lapply(sprintf("m%02d", 1:12), function(m) {
+    rbind(xi(m, "home", paste0(m, "_h", 1:3)), xi(m, "away", paste0(m, "_a", 1:3)))
+  }))
+  dup <- xi("m05", "home", "m05_h1"); dup$player_name <- "SECOND COPY"
+  supp <- rbind(
+    supp, dup,
+    xi("m05", "home", "m05_na", starter = NA),
+    xi("m05", "home", "m05_sub", sub_on = 70),
+    xi("m05", "away", "m05_bench", starter = FALSE, sub_on = NA_real_)
+  )
+  supp$unused_blob <- "x"
+  rownames(supp) <- NULL
+
+  base <- rbind(
+    xi("m01", "home", paste0("m01_h", 1:3)), xi("m01", "away", paste0("m01_a", 1:3)),
+    xi("m09", "home", paste0("m09_h", 1:3))
+  )
+  base$match_date <- as.Date("2026-09-12")
+  base$sub_on_minute <- NULL
+  played <- c("m01", "m05", "m09", "m12", "m_not_in_file")
+
+  pq_path <- tempfile(fileext = ".parquet")
+  on.exit(unlink(pq_path), add = TRUE)
+  arrow::write_parquet(supp, pq_path, chunk_size = 7L)
+  expect_gt(arrow::ParquetFileReader$create(pq_path)$num_row_groups, 5L)
+
+  from_df <- panna:::supplement_played_lineups(base, played, supp)
+  from_path <- panna:::supplement_played_lineups(base, played, pq_path)
+  expect_identical(from_path, from_df)
+
+  # With no base at all, the path and the data frame still agree.
+  expect_identical(
+    panna:::supplement_played_lineups(NULL, played, pq_path),
+    panna:::supplement_played_lineups(NULL, played, supp)
+  )
+
+  # The content is what the rules say: m01 untouched, m05/m09/m12 complete,
+  # the first copy of the duplicate kept, no NA-starter, sub or bench rows.
+  expect_setequal(unique(from_path$match_id), c("m01", "m05", "m09", "m12"))
+  expect_equal(as.vector(table(from_path$match_id)), c(6L, 6L, 6L, 6L))
+  expect_equal(from_path$player_name[from_path$player_id == "m05_h1"], "M05_H1")
+  expect_false(any(c("m05_na", "m05_sub", "m05_bench") %in% from_path$player_id))
+  expect_false("unused_blob" %in% names(from_path))
+
+  # The caller's table is not modified in place.
+  expect_s3_class(base$match_date, "Date")
+  expect_false("sub_on_minute" %in% names(base))
+})
+
+
 test_that("step 02 and 02b scripts supplement played lineups from opta_lineups.parquet", {
   step02 <- file.path("..", "..", "data-raw", "match-predictions-opta", "02_player_ratings_to_team.R")
   step02b <- file.path("..", "..", "data-raw", "match-predictions-opta", "02b_team_skill_features.R")

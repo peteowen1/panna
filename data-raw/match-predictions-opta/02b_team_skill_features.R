@@ -105,7 +105,9 @@ if (file.exists(rapm_cache)) {
 played_opta_lu_path <- file.path(opta_data_dir(), "opta_lineups.parquet")
 if (file.exists(played_opta_lu_path)) {
   n_before_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
+  if (exists(".log_rss", mode = "function")) .log_rss("step 2b pre lineup-supplement")
   lineups <- supplement_played_lineups(lineups, played$match_id, played_opta_lu_path)
+  if (exists(".log_rss", mode = "function")) .log_rss("step 2b post lineup-supplement")
   n_after_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
   if (n_after_supp > n_before_supp) {
     message(sprintf("  Supplemented played lineups from opta_lineups.parquet: +%d matches (%d -> %d / %d played)",
@@ -164,6 +166,7 @@ n_failed <- 0L
 # without them keeps the old per-date path, which derives them per date.
 use_batch <- !is.null(decay_params$position_multipliers)
 skills_by_date <- NULL
+if (exists(".log_rss", mode = "function")) .log_rss("step 2b pre skills-batch")
 if (use_batch) skills_by_date <- tryCatch(.estimate_prematch_skills_batch(
   match_stats, ref_dates = target_values, decay_params = decay_params,
   min_weighted_90s = 5, as_of = TRUE, verbose = FALSE), error = function(e) {
@@ -173,6 +176,7 @@ if (use_batch) skills_by_date <- tryCatch(.estimate_prematch_skills_batch(
     NULL
   })
 use_batch <- !is.null(skills_by_date)
+if (exists(".log_rss", mode = "function")) .log_rss("step 2b post skills-batch")
 message(sprintf("  Skill dates: %d, %s", length(target_values),
                 if (use_batch) "one batch pass" else "per-date (no cached position multipliers)"))
 batch_failed <- attr(skills_by_date, "failed_dates")

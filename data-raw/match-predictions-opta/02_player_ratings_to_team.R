@@ -291,7 +291,9 @@ if (file.exists(rapm_cache)) {
 played_opta_lu_path <- file.path(opta_data_dir(), "opta_lineups.parquet")
 if (file.exists(played_opta_lu_path)) {
   n_before_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
+  if (exists(".log_rss", mode = "function")) .log_rss("step 2 pre lineup-supplement")
   lineups <- supplement_played_lineups(lineups, played$match_id, played_opta_lu_path)
+  if (exists(".log_rss", mode = "function")) .log_rss("step 2 post lineup-supplement")
   n_after_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
   if (n_after_supp > n_before_supp) {
     message(sprintf("  Supplemented played lineups from opta_lineups.parquet: +%d matches (%d -> %d / %d played)",

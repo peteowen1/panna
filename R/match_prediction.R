@@ -99,19 +99,19 @@ supplement_played_lineups <- function(lineups, played_match_ids, supplement_line
   has_base <- !is.null(lineups) && nrow(lineups) > 0L
   complete_ids <- character(0)
   if (has_base) {
-    base_dt <- data.table::as.data.table(lineups)
-    base_mid <- as.character(base_dt[["match_id"]])
-    is_st <- !is.na(base_dt[["is_starter"]]) & as.logical(base_dt[["is_starter"]])
+    # Read the three columns straight off `lineups`: a data.table copy of the
+    # whole table here cost a full copy of every lineup row on every run.
+    base_mid <- as.character(lineups[["match_id"]])
+    is_st <- !is.na(lineups[["is_starter"]]) & as.logical(lineups[["is_starter"]])
     in_played <- base_mid %in% played_ids & is_st
     if (any(in_played)) {
-      tpos <- tolower(as.character(base_dt[["team_position"]][in_played]))
+      tpos <- tolower(as.character(lineups[["team_position"]][in_played]))
       mids_st <- base_mid[in_played]
       home_ids <- unique(mids_st[tpos == "home"])
       away_ids <- unique(mids_st[tpos == "away"])
       complete_ids <- intersect(home_ids, away_ids)
     }
-  } else {
-    base_dt <- NULL
+    rm(base_mid, is_st, in_played)
   }
 
   missing_ids <- setdiff(played_ids, complete_ids)
@@ -137,8 +137,23 @@ supplement_played_lineups <- function(lineups, played_match_ids, supplement_line
       error = function(e) NULL
     )
     sel_cols <- if (!is.null(schema_cols)) intersect(want_cols, schema_cols) else NULL
+    if (!is.null(sel_cols) && !"match_id" %in% sel_cols) {
+      # No match_id column: nothing can be matched to a played match.
+      return(if (is.null(lineups)) data.frame() else as.data.frame(lineups))
+    }
+    # Keep only the missing matches while reading, one parquet row group at a
+    # time and in file order. Reading all of opta_lineups.parquet (9.5M rows)
+    # and filtering afterwards ran the predictions pipeline out of memory.
     supp_df <- if (!is.null(sel_cols) && length(sel_cols) > 0L) {
-      as.data.frame(arrow::read_parquet(supplement_lineups, col_select = sel_cols))
+      tryCatch(
+        .read_lineups_for_matches(supplement_lineups, sel_cols, missing_ids),
+        error = function(e) {
+          message(sprintf(
+            "  supplement_played_lineups: filtered read failed (%s); reading the whole file instead",
+            conditionMessage(e)))
+          as.data.frame(arrow::read_parquet(supplement_lineups, col_select = sel_cols))
+        }
+      )
     } else {
       as.data.frame(arrow::read_parquet(supplement_lineups))
     }
@@ -183,7 +198,7 @@ supplement_played_lineups <- function(lineups, played_match_ids, supplement_line
 
   # Drop partial-only rows from base_dt for any match_id we are supplementing
   supp_mids <- unique(supp_dt[["match_id"]])
-  base_dt <- data.table::copy(base_dt)
+  base_dt <- data.table::copy(data.table::as.data.table(lineups))
   base_dt[, match_id := as.character(base_dt[["match_id"]])]
   base_dt <- base_dt[!(base_dt[["match_id"]] %in% supp_mids)]
 
@@ -211,6 +226,26 @@ supplement_played_lineups <- function(lineups, played_match_ids, supplement_line
 
   combined <- data.table::rbindlist(list(base_dt, supp_dt), use.names = TRUE, fill = TRUE)
   as.data.frame(combined)
+}
+
+# Read `cols` of a lineups parquet file, keeping only rows whose match_id is in
+# `match_ids`. Goes row group by row group so only one group is in memory at a
+# time, and rows come back in file order (the caller's de-duplication keeps the
+# first copy of a duplicated row, so order matters).
+.read_lineups_for_matches <- function(path, cols, match_ids) {
+  pf <- arrow::ParquetFileReader$create(path)
+  file_cols <- names(pf$GetSchema())
+  idx <- match(cols, file_cols) - 1L
+  if (anyNA(idx)) stop("column(s) not in file: ", paste(cols[is.na(idx)], collapse = ", "))
+  kept <- vector("list", pf$num_row_groups)
+  for (rg in seq_len(pf$num_row_groups)) {
+    part <- as.data.frame(pf$ReadRowGroup(rg - 1L, column_indices = idx))
+    hit <- as.character(part[["match_id"]]) %in% match_ids
+    if (any(hit)) kept[[rg]] <- part[hit, cols, drop = FALSE]
+  }
+  kept <- kept[!vapply(kept, is.null, logical(1))]
+  if (length(kept) == 0L) return(NULL)
+  as.data.frame(data.table::rbindlist(kept, use.names = TRUE))
 }
 
 #' Aggregate Player Ratings to Team Level
