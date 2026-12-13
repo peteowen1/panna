@@ -34,6 +34,225 @@
   invisible(TRUE)
 }
 
+#' Compute each player's most recent match date from splints and fixtures
+#'
+#' Used by \code{\link{fit_career_rapm}} and \code{\link{optimize_panna_decay}}
+#' to decay frozen skill-SPM priors over elapsed inactivity relative to
+#' \code{reference_date}.
+#'
+#' @param splint_data Splint list with \code{splints} and (optionally) \code{players}.
+#' @param match_dates data.frame/data.table with \code{match_id} and \code{match_date}.
+#' @param reference_date Optional Date cap; matches after \code{reference_date}
+#'   are ignored so future fixtures cannot mask inactivity.
+#' @param skill_spm Optional skill-SPM object used as a fallback source of
+#'   \code{last_date} / \code{date} / \code{season_end_year} for any player not
+#'   present in \code{splint_data$players}.
+#' @return Named \code{Date} vector keyed by \code{player_id}.
+#' @keywords internal
+.compute_player_last_match_date <- function(splint_data, match_dates,
+                                            reference_date = NULL,
+                                            skill_spm = NULL) {
+  md <- data.table::as.data.table(match_dates)
+  md <- unique(md[, .(match_id, match_date = as.Date(match_date))][!is.na(match_date)],
+               by = "match_id")
+  if (!is.null(reference_date)) {
+    md <- md[match_date <= as.Date(reference_date)]
+  }
+
+  last_dt <- data.table::data.table(player_id = character(0),
+                                    last_match_date = as.Date(character(0)))
+  if (!is.null(splint_data$players) && nrow(splint_data$players) > 0L) {
+    pl <- data.table::as.data.table(splint_data$players)
+    if ("match_id" %in% names(pl)) {
+      pl <- pl[, .(player_id = as.character(player_id), match_id)]
+      pl[md, match_date := i.match_date, on = "match_id"]
+    } else if ("splint_id" %in% names(pl) && !is.null(splint_data$splints)) {
+      sp <- data.table::as.data.table(splint_data$splints)[, .(splint_id, match_id)]
+      sp[md, match_date := i.match_date, on = "match_id"]
+      pl <- pl[, .(player_id = as.character(player_id), splint_id)]
+      pl[sp, match_date := i.match_date, on = "splint_id"]
+    } else {
+      pl[, match_date := as.Date(NA)]
+    }
+    last_dt <- pl[!is.na(match_date), .(last_match_date = max(match_date)), by = player_id]
+  }
+
+  # Fallback from skill_spm metadata (last_date / date / season_end_year) for any
+  # player not observed in splint_data$players.
+  if (!is.null(skill_spm)) {
+    fb_src <- NULL
+    if (!is.null(skill_spm$offense_spm_ratings) &&
+        any(c("last_date", "date", "season_end_year") %in% names(skill_spm$offense_spm_ratings))) {
+      fb_src <- data.table::as.data.table(skill_spm$offense_spm_ratings)
+    } else if (!is.null(skill_spm$player_stats) &&
+               any(c("last_date", "date", "season_end_year") %in% names(skill_spm$player_stats))) {
+      fb_src <- data.table::as.data.table(skill_spm$player_stats)
+    }
+    if (!is.null(fb_src) && "player_id" %in% names(fb_src)) {
+      fb_date <- if ("last_date" %in% names(fb_src)) {
+        as.Date(fb_src$last_date)
+      } else if ("date" %in% names(fb_src)) {
+        as.Date(fb_src$date)
+      } else {
+        as.Date(paste0(as.integer(fb_src$season_end_year), "-06-30"))
+      }
+      fb <- data.table::data.table(player_id = as.character(fb_src$player_id),
+                                   last_match_date = fb_date)[!is.na(last_match_date)]
+      fb <- fb[, .(last_match_date = max(last_match_date)), by = player_id]
+      if (!is.null(reference_date)) {
+        fb <- fb[last_match_date <= as.Date(reference_date)]
+      }
+      missing_fb <- fb[!player_id %in% last_dt$player_id]
+      if (nrow(missing_fb) > 0L) {
+        last_dt <- data.table::rbindlist(list(last_dt, missing_fb), use.names = TRUE)
+      }
+    }
+  }
+
+  stats::setNames(last_dt$last_match_date, last_dt$player_id)
+}
+
+
+#' Decay a named prior vector toward 0 over elapsed player inactivity
+#'
+#' Skill-SPM priors are fitted from each player's most recent active season
+#' snapshot (`slice_max(season_end_year, n = 1)`). Without inactivity decay,
+#' `fit_rapm_with_prior()` pulls retired players toward their frozen peak prior
+#' as their match-weight decay goes to zero, leaving long-retired stars
+#' permanently positive in `career_panna`.
+#'
+#' Applies `factor = 0.5 ^ (pmax(0, days_since - grace_days) / halflife_days)`:
+#' active players and normal offseasons (`days_since <= grace_days`, default
+#' 180d) are untouched (`factor = 1`), while multi-year inactive players decay
+#' smoothly toward replacement level (`0`).
+#'
+#' @param prior Named numeric vector keyed by `player_id`.
+#' @param last_dates Named `Date` vector keyed by `player_id`, or a data.frame
+#'   with columns `player_id` and `last_match_date`.
+#' @param reference_date As-of `Date` from which inactivity is measured.
+#' @param halflife_days Half-life in days after `grace_days` (default `365`).
+#'   Set `NULL` or `Inf` to disable decay and return `prior` unchanged.
+#' @param grace_days Inactivity grace period in days before decay begins
+#'   (default `180`, covering normal offseasons and short injuries).
+#' @return Named numeric vector of the same length and names as `prior`.
+#' @keywords internal
+decay_prior_by_inactivity <- function(prior, last_dates, reference_date,
+                                      halflife_days = 365, grace_days = 180) {
+  if (is.null(prior) || length(prior) == 0L) return(prior)
+  if (is.null(halflife_days) || !is.finite(halflife_days)) return(prior)
+  stopifnot(is.numeric(halflife_days), length(halflife_days) == 1L, halflife_days > 0)
+  stopifnot(is.numeric(grace_days), length(grace_days) == 1L, grace_days >= 0)
+
+  ref_date <- as.Date(reference_date)
+  if (is.data.frame(last_dates)) {
+    ld_dt <- data.table::as.data.table(last_dates)
+    stopifnot(all(c("player_id", "last_match_date") %in% names(ld_dt)))
+    ld_vec <- stats::setNames(as.Date(ld_dt$last_match_date), as.character(ld_dt$player_id))
+  } else {
+    ld_vec <- as.Date(last_dates)
+    names(ld_vec) <- names(last_dates)
+  }
+
+  matched_dates <- ld_vec[match(names(prior), names(ld_vec))]
+  days_since <- as.numeric(ref_date - matched_dates)
+  fac <- ifelse(is.na(days_since), 1,
+                0.5 ^ (pmax(0, days_since - grace_days) / halflife_days))
+  out <- prior * fac
+  names(out) <- names(prior)
+  out
+}
+
+
+#' Apply empirical post-32 football age drift to player ratings
+#'
+#' Opt-in helper calibrated on walk-forward OOS next-season RAPM prediction
+#' (seasons 2018-2026, `n = 34,377` player-seasons with DOB in
+#' `opta_players.parquet`): regressing next-season RAPM on SPMR +
+#' `pmax(0, age - 32)` yields a highly significant post-32 decline of
+#' `-0.00266` xG/90 per year (`t = -12.76`, `p = 3.3e-37`; offense `-0.00177`,
+#' defense `-0.00070`), cutting OOS RMSE on age-32+ players by 1.82%
+#' (`0.04820 -> 0.04733`) while barely nudging active 34-37 stars (`-0.005` to
+#' `-0.013`).
+#'
+#' Kept opt-in rather than enabled by default in production pipelines while
+#' `opta_players.parquet` DOB coverage is partial (~58% of `career_panna`), so
+#' players with known DOBs are not penalized relative to missing-DOB veterans.
+#' Players with `NA` DOB or `age <= age_onset` are left strictly untouched.
+#'
+#' @param ratings data.frame/data.table containing `player_id` and rating
+#'   columns (and optionally `dob`).
+#' @param dob Optional DOB lookup: named `Date` vector keyed by `player_id`, or
+#'   a data.frame with `player_id` and `dob`. Ignored if `NULL` and `ratings`
+#'   already has a `dob` column.
+#' @param reference_date `Date` at which age is computed (default `Sys.Date()`).
+#' @param age_onset Age (years) above which linear drift begins (default `32`).
+#' @param annual_drift Annual additive drift applied per year above `age_onset`
+#'   when adjusting `rating_cols` directly (default `-0.00266` xG/90/yr).
+#' @param rating_cols Optional character vector of rating columns to adjust by
+#'   `annual_drift`. When `NULL` (default), auto-detects `(panna, panna_offense,
+#'   panna_defense)` or `(spmr, ospmr, dspmr)` and applies `offense_drift` /
+#'   `defense_drift` so total = offense + defense stays exact.
+#' @param offense_drift Annual offensive drift per year above `age_onset`
+#'   (default `-0.00177`).
+#' @param defense_drift Annual defensive drift per year above `age_onset`
+#'   (default `-0.00070`).
+#' @return A copy of `ratings` (as `data.table`) with adjusted rating columns.
+#' @keywords internal
+apply_age_drift <- function(ratings, dob = NULL, reference_date = Sys.Date(),
+                            age_onset = 32, annual_drift = -0.00266,
+                            rating_cols = NULL,
+                            offense_drift = -0.00177,
+                            defense_drift = -0.00070) {
+  dt <- data.table::copy(data.table::as.data.table(ratings))
+  if (!nrow(dt)) return(dt)
+
+  ref_date <- as.Date(reference_date)
+  dob_vec <- if (!is.null(dob)) {
+    if (is.data.frame(dob)) {
+      d_dt <- data.table::as.data.table(dob)
+      stopifnot(all(c("player_id", "dob") %in% names(d_dt)))
+      d_map <- stats::setNames(as.Date(d_dt$dob), as.character(d_dt$player_id))
+      d_map[match(as.character(dt$player_id), names(d_map))]
+    } else {
+      d_map <- as.Date(dob)
+      names(d_map) <- names(dob)
+      d_map[match(as.character(dt$player_id), names(d_map))]
+    }
+  } else if ("dob" %in% names(dt)) {
+    as.Date(dt$dob)
+  } else {
+    cli::cli_abort("Provide {.arg dob} or include a {.field dob} column in {.arg ratings}.")
+  }
+
+  age <- as.numeric(ref_date - dob_vec) / 365.25
+  over <- ifelse(is.na(age), 0, pmax(0, age - age_onset))
+
+  if (!is.null(rating_cols)) {
+    miss <- setdiff(rating_cols, names(dt))
+    if (length(miss)) cli::cli_abort("{.arg ratings} is missing {.val {miss}}.")
+    for (cc in rating_cols) {
+      data.table::set(dt, j = cc, value = dt[[cc]] + annual_drift * over)
+    }
+  } else if (all(c("panna", "panna_offense", "panna_defense") %in% names(dt))) {
+    dt[, panna_offense := panna_offense + offense_drift * over]
+    dt[, panna_defense := panna_defense + defense_drift * over]
+    dt[, panna := panna_offense + panna_defense]
+  } else if (all(c("spmr", "ospmr", "dspmr") %in% names(dt))) {
+    dt[, ospmr := ospmr + offense_drift * over]
+    dt[, dspmr := dspmr + defense_drift * over]
+    dt[, spmr := ospmr + dspmr]
+  } else if ("panna" %in% names(dt)) {
+    dt[, panna := panna + annual_drift * over]
+  } else if ("spmr" %in% names(dt)) {
+    dt[, spmr := spmr + annual_drift * over]
+  } else {
+    cli::cli_abort("Could not infer rating columns; supply {.arg rating_cols} explicitly.")
+  }
+
+  dt[]
+}
+
+
 #' Fit career-trait Panna (decay-weighted multi-season xRAPM)
 #'
 #' Pools every splint across all seasons into one ridge plus-minus fit, weighting
@@ -67,6 +286,13 @@
 #'   passes the sample-size formula (\code{16.67 * n_obs^-0.58}) so each reference
 #'   date gets a sample-appropriate lambda without re-running CV. \code{n_obs} is
 #'   the count of valid (finite) splint observations actually fed to the fit.
+#' @param prior_halflife_days Half-life (days) for decaying inactive players'
+#'   priors toward `0` once `days_since_last > prior_grace_days`. Defaults to
+#'   `halflife_days` (365d) so retired players' priors decay alongside their
+#'   splint weights instead of freezing permanently at their last active season.
+#'   Set `NULL` or `Inf` to disable prior inactivity decay.
+#' @param prior_grace_days Inactivity grace period (days) before prior decay
+#'   begins (default `180`, leaving active/offseason players untouched).
 #'
 #' @return List with \code{model} (the xRAPM fit), \code{ratings} (data.table:
 #'   \code{player_id, player_name, panna, panna_offense, panna_defense,
@@ -76,7 +302,9 @@ fit_career_rapm <- function(splint_data, match_dates, skill_spm = NULL,
                             halflife_days = 365, reference_date = NULL,
                             min_minutes = 200, nfolds = 5,
                             offense_prior = NULL, defense_prior = NULL,
-                            fixed_lambda = NULL, lambda_formula = NULL) {
+                            fixed_lambda = NULL, lambda_formula = NULL,
+                            prior_halflife_days = halflife_days,
+                            prior_grace_days = 180) {
   stopifnot(is.list(splint_data), !is.null(splint_data$splints), halflife_days > 0)
 
   md <- data.table::as.data.table(match_dates)
@@ -118,6 +346,29 @@ fit_career_rapm <- function(splint_data, match_dates, skill_spm = NULL,
     # TRUE) elsewhere. This path builds defense_prior manually rather than
     # via build_prior_vector(), so it needs its own negation.
     defense_prior <- -stats::setNames(dr$defense_spm, dr$player_id)
+  }
+
+  # 3b. Decay frozen priors toward 0 over elapsed player inactivity so retired
+  #     players do not remain permanently pinned at their last-season skill-SPM.
+  if (!is.null(prior_halflife_days) && is.finite(prior_halflife_days)) {
+    last_dates <- .compute_player_last_match_date(
+      splint_data, md, reference_date = reference_date, skill_spm = skill_spm
+    )
+    if (length(last_dates) > 0L) {
+      offense_prior <- decay_prior_by_inactivity(
+        offense_prior, last_dates, reference_date,
+        halflife_days = prior_halflife_days, grace_days = prior_grace_days
+      )
+      defense_prior <- decay_prior_by_inactivity(
+        defense_prior, last_dates, reference_date,
+        halflife_days = prior_halflife_days, grace_days = prior_grace_days
+      )
+      days_inactive <- as.numeric(reference_date - last_dates[names(offense_prior)])
+      n_decayed <- sum(!is.na(days_inactive) & days_inactive > prior_grace_days)
+      cli::cli_alert_info(paste0(
+        "Prior inactivity decay: grace {prior_grace_days}d | halflife {prior_halflife_days}d | ",
+        "decayed {n_decayed} of {length(offense_prior)} priors"))
+    }
   }
 
   # 4. Fit career xRAPM = Panna. Derive lambda from the sample-size formula when
@@ -191,23 +442,32 @@ optimize_panna_decay <- function(splint_data, match_dates, skill_spm,
 
   or <- data.table::as.data.table(skill_spm$offense_spm_ratings)
   dr <- data.table::as.data.table(skill_spm$defense_spm_ratings)
-  offense_prior <- stats::setNames(or$offense_spm, or$player_id)
+  offense_prior_raw <- stats::setNames(or$offense_spm, or$player_id)
   # sign convention (Pete, 2026-09-04): see fit_career_rapm() above -- same
   # negation, same reason (defense_spm is positive=good, fit_rapm_with_prior()
   # needs the raw scale).
-  defense_prior <- -stats::setNames(dr$defense_spm, dr$player_id)
+  defense_prior_raw <- -stats::setNames(dr$defense_spm, dr$player_id)
+  last_dates <- .compute_player_last_match_date(
+    splint_data, md, reference_date = train_end, skill_spm = skill_spm
+  )
 
   age_train <- as.numeric(train_end - row_dt$mdate[train_idx])  # decay anchored at train_end
   Xh <- X[hold_idx, , drop = FALSE]; yh <- y[hold_idx]; wh <- w0[hold_idx]
 
   res <- data.table::rbindlist(lapply(halflife_grid, function(hl) {
+    off_p <- if (length(last_dates) > 0L) {
+      decay_prior_by_inactivity(offense_prior_raw, last_dates, train_end, halflife_days = hl)
+    } else offense_prior_raw
+    def_p <- if (length(last_dates) > 0L) {
+      decay_prior_by_inactivity(defense_prior_raw, last_dates, train_end, halflife_days = hl)
+    } else defense_prior_raw
     sub <- list(X_full = X[train_idx, , drop = FALSE], y = y[train_idx],
                 weights = w0[train_idx] * (0.5 ^ (age_train / hl)),
                 player_ids = rapm_data$player_ids,
                 covariate_names = rapm_data$covariate_names,
                 n_players = rapm_data$n_players,
                 player_mapping = rapm_data$player_mapping)
-    fit <- fit_rapm_with_prior(sub, offense_prior, defense_prior, alpha = 0,
+    fit <- fit_rapm_with_prior(sub, off_p, def_p, alpha = 0,
                                nfolds = nfolds, use_weights = TRUE,
                                penalize_covariates = FALSE)
     yhat <- as.vector(stats::predict(fit, newx = Xh, s = "lambda.min")) +

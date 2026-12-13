@@ -22,7 +22,9 @@ cache_opta   <- file.path("data-raw", "cache-opta")
 cache_skills <- file.path("data-raw", "cache-skills")
 opta_dir     <- file.path("..", "pannadata", "data", "opta")
 
-halflife <- if (exists("panna_halflife_days")) panna_halflife_days else 365L
+halflife       <- if (exists("panna_halflife_days")) panna_halflife_days else 365L
+prior_halflife <- if (exists("panna_prior_halflife_days")) panna_prior_halflife_days else halflife
+prior_grace    <- if (exists("panna_prior_grace_days")) panna_prior_grace_days else 180L
 # Plain exists() (walks up to the driver's globalenv), NOT inherits = FALSE:
 # when this script runs via run_pipeline_step(source(..., local = TRUE)) the
 # flag lives in globalenv but the script's frame is local, so inherits = FALSE
@@ -47,9 +49,12 @@ cat(sprintf("  splint matches: %d | fixtures: %d | skill-SPM players: %d\n",
             data.table::uniqueN(sd$splints$match_id), nrow(fixtures),
             nrow(skill_spm$offense_spm_ratings)))
 
-cat(sprintf("\n=== Fitting career Panna (halflife %dd) ===\n", halflife))
+cat(sprintf("\n=== Fitting career Panna (halflife %dd, prior decay %dd after %dd grace) ===\n",
+            halflife, prior_halflife, prior_grace))
 res <- fit_career_rapm(sd, fixtures, skill_spm = skill_spm, halflife_days = halflife,
-                       min_minutes = MIN_MINUTES_RAPM_FIT, nfolds = 10)
+                       min_minutes = MIN_MINUTES_RAPM_FIT, nfolds = 10,
+                       prior_halflife_days = prior_halflife,
+                       prior_grace_days = prior_grace)
 panna <- res$ratings[, .(player_id, player_name, panna, panna_offense, panna_defense, total_minutes)]
 panna[, sign_convention := CAREER_PANNA_SIGN_CONVENTION]
 

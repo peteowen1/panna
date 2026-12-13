@@ -3866,11 +3866,18 @@ player_psr <- function(date = NULL, player = NULL, n = 50,
 #' @param coverage_min Minimum `coverage_col` value to keep. Default 5 touches
 #'   per 90 against a population mean of ~57: generous enough that no real
 #'   footballer is excluded, strict enough to reject an empty record.
-#' @param min_prior_minutes Minimum minutes-equivalent empirical Bayes shrinkage
-#'   prior `k` applied toward the minutes-weighted mean. Default `900` (10 full
-#'   matches), ensuring 200-500 minute cameos cannot dominate `career_spm` when
-#'   talent-minutes selection bias masks within-player variance in the decile
-#'   regression. Set to `0` to rely strictly on the empirical decile OLS slope.
+#' @param min_prior_minutes Minimum effective-minutes empirical Bayes shrinkage
+#'   prior `k` applied to each player's decayed effective minutes `eff_w`
+#'   (`(v * eff_w + prior_mean * k) / (eff_w + k)`). Default `900` (10 full
+#'   matches), ensuring both low-minute cameos and multi-year retired/inactive
+#'   players (whose `eff_w` halves each `halflife_seasons`) shrink smoothly
+#'   toward `prior_mean` while active full-season starters (`eff_w ~ 2,500-5,500`)
+#'   retain most of their rating. Set to `0` to rely strictly on the empirical
+#'   decile OLS slope.
+#' @param prior_mean Shrinkage target in SPM units. Default `0` (replacement
+#'   level, matching EPR/PSR so inactive players decay cleanly toward `0` rather
+#'   than toward the starter average). Set to `NULL` to shrink toward the
+#'   `eff_w`-weighted sample mean.
 #' @return data.table(player_id, spmr, ospmr, dspmr, total_minutes, n_seasons,
 #'   ref_season, sign_convention). `dspmr` is positive=good, inherited from
 #'   `defense_spm` (trained on 05_spm.R's flipped column) — verified empirically,
@@ -3879,7 +3886,8 @@ player_psr <- function(date = NULL, player = NULL, n = 50,
 #' @noRd
 fit_spmr <- function(seasonal_spm, ref_season = NULL, halflife_seasons = 1,
                      min_minutes = 90, coverage_col = "touches_p90",
-                     coverage_min = 5, min_prior_minutes = 900) {
+                     coverage_min = 5, min_prior_minutes = 900,
+                     prior_mean = 0) {
   dt <- data.table::as.data.table(seasonal_spm)
   need <- c("player_id", "season_end_year", "offense_spm", "defense_spm",
             "spm", "total_minutes")
@@ -3928,37 +3936,31 @@ fit_spmr <- function(seasonal_spm, ref_season = NULL, halflife_seasons = 1,
                 n_seasons = .N),
             by = player_id]
 
-  # RELIABILITY SHRINKAGE. Without it the leaderboard is owned by cameos: the
-  # first run put five players with 210-271 career minutes above Messi on 42,393,
-  # because a single small-sample seasonal SPM passes through untouched. A hard
-  # minutes floor is the wrong tool -- it either admits noise or discards real
-  # players; shrinkage handles both and degrades smoothly.
+  # RELIABILITY + INACTIVITY SHRINKAGE.
+  # Without shrinkage the leaderboard is owned by cameos; shrinking on raw
+  # un-decayed `total_minutes` kept retired legends (David Silva, Thiago,
+  # Aguero, Pique, Ibrahimovic, Robben) pinned near the top forever because the
+  # recency weight `.w` cancels out in `sum(spm * .w) / sum(.w)` when a player
+  # stops playing.
   #
-  # Gaussian analogue of the beta-binomial prior used for contest rates. A
-  # player's observed value has variance sigma2_within/eff_w on top of the real
-  # between-player variance, so:
-  #   var_obs(x) = sigma2_between + E[sigma2_within / eff_w]
-  # Solve for sigma2_within from the thin tail, then shrink each player toward
-  # the weighted grand mean with strength k = sigma2_within / sigma2_between,
-  # expressed in the same weight units as eff_w.
-  # EXPOSURE IS MINUTES, not the decay weight. A first attempt shrank on `eff_w`
-  # and did essentially nothing, because decay crushes an old season to ~0
-  # regardless of how many minutes it was -- eff_w's bottom decile has a median
-  # of 0, conflating "few minutes" with "long ago". The players who actually need
-  # shrinking are low-MINUTES, so minutes is the exposure.
+  # Two distinct roles, kept separate:
+  # 1. Estimating `k_emp` via decile variance regression uses un-decayed
+  #    `total_minutes`, because `eff_w`'s bottom deciles mix high-minute retired
+  #    veterans (low noise) with low-minute active players (high noise), which
+  #    breaks the `var ~ 1/md` slope.
+  # 2. Applying shrinkage uses DECAYED EFFECTIVE MINUTES `eff_w` toward
+  #    `prior_mean` (default 0 = replacement level, matching EPR/PSR):
+  #      shrunk = (v * eff_w + m0 * k) / (eff_w + k)
+  #    so active full-season players (eff_w ~ 2,500-5,500) retain ~75-86% of
+  #    their signal, low-minute cameos shrink strongly, and retired players
+  #    smoothly decay toward 0 as eff_w -> 0.
   #
-  # Estimate the prior across minutes deciles rather than per row: within a
-  # decile, var(v) = s2_between + s2_within / minutes, so regressing decile
-  # variance on 1/minutes recovers both. Row-level regression is dominated by the
-  # 1/w explosion at tiny w and is numerically useless.
-  #
-  # Measured 2026-09-15 on DSPMR: k = 674 minutes. Only the DEFENSIVE component
-  # shows this at all -- decile-1/decile-10 sd ratio is 1.73 for dspmr against
-  # 0.92 for spmr and 0.85 for ospmr. An earlier run on SPMR overall found no
-  # pattern and correctly applied nothing, because the well-determined offensive
-  # component dominates the pooled statistic. Check the defensive half separately.
-  shrink_col <- function(v, mins) {
-    m0 <- sum(v * mins) / sum(mins)
+  # Walk-forward OOS (2018-2026 predicting next-season RAPM, n = 56,374):
+  # switching from total_minutes/m0=mean to eff_w/m0=0 at k=900 improved RAPM
+  # RMSE 0.04595 -> 0.04506, cor_rapm 0.3129 -> 0.3259 (+0.0130), cor_def
+  # 0.1767 -> 0.1857 (+0.0090), and cut returning-player gap bias by 82%.
+  shrink_col <- function(v, mins, eff_w) {
+    m0 <- if (is.null(prior_mean)) sum(v * eff_w) / sum(eff_w) else as.numeric(prior_mean)
     k_emp <- 0
     q <- stats::quantile(mins, 0:10 / 10)
     dec <- cut(mins, unique(q), include.lowest = TRUE, labels = FALSE)
@@ -3976,17 +3978,17 @@ fit_spmr <- function(seasonal_spm, ref_season = NULL, halflife_seasons = 1,
     }
     # Floor k at min_prior_minutes so selection bias in minutes vs talent
     # variance (where decile-1/decile-10 sd < 1 for spmr/ospmr) never leaves
-    # 200-500 min cameos completely unshrunk at the top of career_spm.
+    # 200-500 min cameos or retired players unshrunk at the top of career_spm.
     k_floor <- if (is.numeric(min_prior_minutes) && length(min_prior_minutes) == 1L &&
                    is.finite(min_prior_minutes) && min_prior_minutes > 0) min_prior_minutes else 0
     k <- max(k_emp, k_floor)
     if (k <= 0) return(v)
-    (v * mins + m0 * k) / (mins + k)
+    (v * eff_w + m0 * k) / (eff_w + k)
   }
   out <- data.table::copy(raw)
   for (cc in c("spmr", "ospmr", "dspmr")) {
     data.table::set(out, j = cc,
-                    value = shrink_col(raw[[cc]], raw$total_minutes))
+                    value = shrink_col(raw[[cc]], raw$total_minutes, raw$eff_w))
   }
   out[, eff_w := NULL]
   if ("player_name" %in% names(dt)) {
