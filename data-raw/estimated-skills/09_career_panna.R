@@ -49,12 +49,23 @@ cat(sprintf("  splint matches: %d | fixtures: %d | skill-SPM players: %d\n",
             data.table::uniqueN(sd$splints$match_id), nrow(fixtures),
             nrow(skill_spm$offense_spm_ratings)))
 
-cat(sprintf("\n=== Fitting career Panna (halflife %dd, prior decay %dd after %dd grace) ===\n",
+cat(sprintf("\n=== Fitting career Panna (halflife %dd, prior decay %dd after %dd grace, apply_age_curve=TRUE) ===\n",
             halflife, prior_halflife, prior_grace))
+players_path <- file.path(opta_dir, "opta_players.parquet")
+dob_tbl <- if (file.exists(players_path)) {
+  as.data.table(read_parquet(players_path, col_select = c("player_id", "dob")))
+} else NULL
+lineups_path <- file.path(opta_dir, "opta_lineups.parquet")
+all_lu <- if (file.exists(lineups_path)) {
+  as.data.table(read_parquet(lineups_path, col_select = c("player_id", "match_date", "minutes_played")))
+} else NULL
 res <- fit_career_rapm(sd, fixtures, skill_spm = skill_spm, halflife_days = halflife,
                        min_minutes = MIN_MINUTES_RAPM_FIT, nfolds = 10,
                        prior_halflife_days = prior_halflife,
-                       prior_grace_days = prior_grace)
+                       prior_grace_days = prior_grace,
+                       dob = dob_tbl,
+                       apply_age_curve = TRUE,
+                       all_lineups = all_lu)
 panna <- res$ratings[, .(player_id, player_name, panna, panna_offense, panna_defense, total_minutes)]
 panna[, sign_convention := CAREER_PANNA_SIGN_CONVENTION]
 
