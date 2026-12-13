@@ -85,6 +85,19 @@ EPR_LEAGUE_TIERS <- list(
 #'   aggregation. This makes EPR cross-league comparable: a player dominating
 #'   in a weaker league is judged relative to that league's baseline rather
 #'   than the global one. Set to FALSE to restore pre-baseline behaviour.
+#' @param dob Optional DOB lookup (named \code{Date} vector keyed by
+#'   \code{player_id}, or data.frame with \code{player_id} and \code{dob}) used
+#'   when \code{apply_age = TRUE}. If \code{NULL} and \code{player_game_epv}
+#'   already has a \code{dob} column, uses that.
+#' @param apply_age Logical. If \code{TRUE}, applies the OOS-validated additive
+#'   longitudinal concave age-curve delta (\code{\link{football_age_delta}},
+#'   \code{peak = 25.6}) on top of Bayesian-shrunk EPR (\code{M7b_BayesPrior_Age}).
+#'   Players with missing DOB gracefully receive a \code{0} delta. Default
+#'   \code{FALSE} for backwards compatibility.
+#' @param all_lineups Optional cross-league lineups table (\code{player_id},
+#'   \code{match_date}, \code{minutes_played}) used to determine each player's
+#'   true cross-league last match date before \code{ref_date} so cross-league
+#'   transfers are never penalized as fake inactivity gaps.
 #'
 #' @family epr
 #' @export
@@ -95,7 +108,10 @@ calculate_epr <- function(player_game_epv, ref_date = NULL,
                            prior_rate_off = EPR_PRIOR_RATE_OFF,
                            prior_rate_def = EPR_PRIOR_RATE_DEF,
                            loading = EPR_LOADING,
-                           league_baseline = TRUE) {
+                           league_baseline = TRUE,
+                           dob = NULL,
+                           apply_age = FALSE,
+                           all_lineups = NULL) {
   dt <- data.table::as.data.table(player_game_epv)
 
   if (!inherits(dt$match_date, "Date")) {
@@ -118,15 +134,37 @@ calculate_epr <- function(player_game_epv, ref_date = NULL,
       wt_games = numeric(0), n_games = integer(0)))
   }
 
-  # Days since match
+  # Days since match (tightened by cross-league all_lineups when supplied so
+  # cross-league transfers are not penalized as fake inactivity gaps)
   dt[, days_since := as.numeric(ref_date - match_date)]
+  dt[, .last_epv := max(match_date), by = player_id]
+  dt[, .last_true := .last_epv]
+  if (!is.null(all_lineups) && nrow(all_lineups) > 0L) {
+    lu <- data.table::as.data.table(all_lineups)
+    if (all(c("player_id", "match_date") %in% names(lu))) {
+      lu_sub <- lu[, .(
+        player_id = as.character(player_id),
+        match_date = as.Date(substr(as.character(match_date), 1L, 10L)),
+        mins = if ("minutes_played" %in% names(lu)) as.numeric(minutes_played) else 1
+      )]
+      lu_sub <- lu_sub[!is.na(match_date) & match_date < ref_date & !is.na(mins) & mins > 0]
+      if (nrow(lu_sub) > 0L) {
+        lu_last <- lu_sub[, .(lu_date = max(match_date)), by = player_id]
+        dt[, .pid_chr := as.character(player_id)]
+        dt[lu_last, .lu_date := i.lu_date, on = c(".pid_chr" = "player_id")]
+        dt[!is.na(.lu_date) & .lu_date > .last_true, .last_true := .lu_date]
+        dt[, c(".pid_chr", ".lu_date") := NULL]
+      }
+    }
+  }
+  dt[, .days_eff := as.numeric(.last_epv - match_date) + pmax(0, as.numeric(ref_date - .last_true))]
 
   # Minutes fraction (per-game adjustment: divide by 90)
   dt[, mins_frac := pmax(as.numeric(minutes_played), 1) / 90]
 
   # Decay weights per component
-  dt[, w_off := exp(-days_since / decay_offensive) * mins_frac]
-  dt[, w_def := exp(-days_since / decay_defensive) * mins_frac]
+  dt[, w_off := exp(-.days_eff / decay_offensive) * mins_frac]
+  dt[, w_def := exp(-.days_eff / decay_defensive) * mins_frac]
 
   # Ensure EPV columns exist
   if (!"epv_offensive" %in% names(dt)) dt[, epv_offensive := 0]
@@ -180,7 +218,8 @@ calculate_epr <- function(player_game_epv, ref_date = NULL,
     wt_def   = sum(w_def, na.rm = TRUE),
     wt_games = sum(w_off, na.rm = TRUE),  # use offensive weights as "games"
     n_games  = .N,
-    player_name = player_name[1]
+    player_name = player_name[1],
+    .last_match_date = max(.last_true)
   ), by = player_id]
 
   # Bayesian shrinkage: (loading * sum + prior_games * prior_rate) / (wt + prior_games)
@@ -190,8 +229,20 @@ calculate_epr <- function(player_game_epv, ref_date = NULL,
                           (wt_def + prior_games)]
   agg[, epr := epr_offensive + epr_defensive]
 
+  # Optional additive longitudinal concave age-curve delta (M7b_BayesPrior_Age)
+  if (isTRUE(apply_age)) {
+    if (is.null(dob) && any(c("dob", "date_of_birth") %in% names(dt))) {
+      dob_c <- intersect(c("dob", "date_of_birth"), names(dt))[1L]
+      dob <- dt[!is.na(get(dob_c)), .(dob = get(dob_c)[1L]), by = player_id]
+    }
+    last_vec <- stats::setNames(agg$.last_match_date, as.character(agg$player_id))
+    agg <- apply_concave_age_delta(
+      agg, dob = dob, last_dates = last_vec, reference_date = ref_date
+    )
+  }
+
   # Clean up
-  agg[, c("sum_off", "sum_def", "wt_off", "wt_def") := NULL]
+  agg[, c("sum_off", "sum_def", "wt_off", "wt_def", ".last_match_date") := NULL]
 
   data.table::setorder(agg, -epr)
   agg[]

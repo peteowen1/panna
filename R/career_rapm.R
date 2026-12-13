@@ -47,11 +47,18 @@
 #' @param skill_spm Optional skill-SPM object used as a fallback source of
 #'   \code{last_date} / \code{date} / \code{season_end_year} for any player not
 #'   present in \code{splint_data$players}.
+#' @param all_lineups Optional cross-league lineups data.frame/data.table
+#'   (e.g. \code{opta_lineups}) with \code{player_id}, \code{match_date}, and
+#'   optionally \code{minutes_played}. When supplied, each player's last match
+#'   date is taken as the max across splints and \code{all_lineups} (capped at
+#'   \code{reference_date}) so cross-league transfers never masquerade as
+#'   inactivity gaps.
 #' @return Named \code{Date} vector keyed by \code{player_id}.
 #' @keywords internal
 .compute_player_last_match_date <- function(splint_data, match_dates,
                                             reference_date = NULL,
-                                            skill_spm = NULL) {
+                                            skill_spm = NULL,
+                                            all_lineups = NULL) {
   md <- data.table::as.data.table(match_dates)
   md <- unique(md[, .(match_id, match_date = as.Date(match_date))][!is.na(match_date)],
                by = "match_id")
@@ -105,6 +112,30 @@
       missing_fb <- fb[!player_id %in% last_dt$player_id]
       if (nrow(missing_fb) > 0L) {
         last_dt <- data.table::rbindlist(list(last_dt, missing_fb), use.names = TRUE)
+      }
+    }
+  }
+
+  # Cross-league lineups (e.g. opta_lineups across all competitions) tighten
+  # last_match_date so cross-league transfers are never misclassified as
+  # inactivity gaps (77.6% of apparent >=180d single-league gaps are transfers).
+  if (!is.null(all_lineups) && nrow(all_lineups) > 0L) {
+    lu <- data.table::as.data.table(all_lineups)
+    if (all(c("player_id", "match_date") %in% names(lu))) {
+      lu_sub <- lu[, .(
+        player_id = as.character(player_id),
+        match_date = as.Date(substr(as.character(match_date), 1L, 10L)),
+        mins = if ("minutes_played" %in% names(lu)) as.numeric(minutes_played) else 1
+      )]
+      lu_sub <- lu_sub[!is.na(match_date) & !is.na(mins) & mins > 0]
+      if (!is.null(reference_date)) {
+        lu_sub <- lu_sub[match_date <= as.Date(reference_date)]
+      }
+      if (nrow(lu_sub) > 0L) {
+        lu_last <- lu_sub[, .(last_match_date = max(match_date)), by = player_id]
+        last_dt <- data.table::rbindlist(list(last_dt, lu_last), use.names = TRUE)[
+          , .(last_match_date = max(last_match_date)), by = player_id
+        ]
       }
     }
   }
@@ -253,6 +284,367 @@ apply_age_drift <- function(ratings, dob = NULL, reference_date = Sys.Date(),
 }
 
 
+#' Football longitudinal concave age curve
+#'
+#' Evaluates the C1-smooth piecewise-quadratic concave age curve fitted strictly
+#' leak-free within-player on 2013-2023 football data (`piero_univ_p90`) and
+#' validated OOS on 2024-2026:
+#' \deqn{\mu_{\text{age}}(a) = -c_{\text{young}} \max(0, a_{\text{peak}} - a)^2
+#'   - c_{\text{old}} \max(0, a - a_{\text{peak}})^2}
+#'
+#' Only differences \code{mu_age(a_now) - mu_age(a_last)} enter rating
+#' projections (see \code{\link{football_age_delta}}), so any additive constant
+#' cancels identically.
+#'
+#' @param age Numeric vector of player ages in years.
+#' @param a_peak Peak age in years (default \code{FOOTBALL_AGE_PEAK} = 25.6).
+#' @param c_young Pre-peak quadratic curvature (default \code{FOOTBALL_AGE_C_YOUNG}).
+#' @param c_old Post-peak quadratic curvature (default \code{FOOTBALL_AGE_C_OLD}).
+#' @return Numeric vector of curve values (`NA_real_` where `age` is non-finite).
+#' @keywords internal
+football_age_curve <- function(age,
+                               a_peak = FOOTBALL_AGE_PEAK,
+                               c_young = FOOTBALL_AGE_C_YOUNG,
+                               c_old = FOOTBALL_AGE_C_OLD) {
+  a <- as.numeric(age)
+  out <- -c_young * pmax(0, a_peak - a)^2 - c_old * pmax(0, a - a_peak)^2
+  out[!is.finite(a)] <- NA_real_
+  out
+}
+
+
+#' Additive football longitudinal age-curve delta
+#'
+#' Computes \code{football_age_curve(age_now) - football_age_curve(age_last)},
+#' returning \code{0} gracefully whenever either age is missing or non-finite.
+#'
+#' Applied strictly as an additive delta on top of Bayesian sample-weight decay
+#' (\code{M7b_BayesPrior_Age}); never detrend observations inside Bayesian
+#' shrinkage, which double-penalizes veterans.
+#'
+#' @param age_now Numeric vector of target/as-of ages (years).
+#' @param age_last Numeric vector of ages at the player's last match (years).
+#' @inheritParams football_age_curve
+#' @return Numeric vector of additive age deltas (0 where age is missing).
+#' @keywords internal
+football_age_delta <- function(age_now,
+                               age_last,
+                               a_peak = FOOTBALL_AGE_PEAK,
+                               c_young = FOOTBALL_AGE_C_YOUNG,
+                               c_old = FOOTBALL_AGE_C_OLD) {
+  an <- as.numeric(age_now)
+  al <- as.numeric(age_last)
+  delta <- football_age_curve(an, a_peak = a_peak, c_young = c_young, c_old = c_old) -
+    football_age_curve(al, a_peak = a_peak, c_young = c_young, c_old = c_old)
+  delta[!is.finite(delta)] <- 0
+  delta
+}
+
+
+#' Resolve a player-keyed Date lookup from a vector, data.frame, or table column
+#' @keywords internal
+#' @noRd
+.resolve_player_date_vec <- function(dt, lookup = NULL, col_candidates = character(0),
+                                     id_col = "player_id") {
+  n <- nrow(dt)
+  if (!is.null(lookup)) {
+    if (is.data.frame(lookup)) {
+      l_dt <- data.table::as.data.table(lookup)
+      val_col <- intersect(col_candidates, names(l_dt))[1L]
+      if (!id_col %in% names(l_dt) || is.na(val_col)) {
+        cli::cli_abort("Lookup data.frame must contain {.field {id_col}} and one of {.field {col_candidates}}.")
+      }
+      d_map <- stats::setNames(as.Date(substr(as.character(l_dt[[val_col]]), 1L, 10L)),
+                               as.character(l_dt[[id_col]]))
+      return(unname(d_map[match(as.character(dt[[id_col]]), names(d_map))]))
+    }
+    d_map <- as.Date(lookup)
+    names(d_map) <- names(lookup)
+    return(unname(d_map[match(as.character(dt[[id_col]]), names(d_map))]))
+  }
+  present <- intersect(col_candidates, names(dt))[1L]
+  if (!is.na(present)) {
+    return(as.Date(substr(as.character(dt[[present]]), 1L, 10L)))
+  }
+  rep(as.Date(NA), n)
+}
+
+
+#' Apply additive football longitudinal concave age delta to player ratings
+#'
+#' Implements the additive age-curve component of \code{M7b_BayesPrior_Age}:
+#' for each player, adds \code{mu_age(a_now) - mu_age(a_last)} where
+#' \code{a_now = (reference_date - dob) / 365.25} and
+#' \code{a_last = (last_match_date - dob) / 365.25}. Players with missing
+#' \code{dob} or missing \code{last_match_date} gracefully receive a delta of
+#' \code{0} (never penalizing unknown-DOB players).
+#'
+#' @param ratings data.frame/data.table containing \code{player_id} and rating
+#'   columns (and optionally \code{dob} and/or \code{last_match_date}).
+#' @param dob Optional DOB lookup: named \code{Date} vector keyed by
+#'   \code{player_id}, or data.frame with \code{player_id} and \code{dob}.
+#' @param last_dates Optional last-match-date lookup (ideally cross-league across
+#'   all competitions): named \code{Date} vector keyed by \code{player_id}, or
+#'   data.frame with \code{player_id} and \code{last_match_date}/\code{last_date}.
+#' @param reference_date As-of \code{Date} (default \code{Sys.Date()}).
+#' @inheritParams football_age_curve
+#' @param rating_cols Optional character vector of rating columns to shift by
+#'   the full delta. When \code{NULL} (default), auto-detects
+#'   \code{(panna, panna_offense, panna_defense)},
+#'   \code{(spmr, ospmr, dspmr)}, \code{(epr, epr_offensive, epr_defensive)}, or
+#'   single-column \code{panna} / \code{spmr} / \code{epr} / \code{rating}.
+#' @param offense_share Share of total delta allocated to the offensive
+#'   component when adjusting an offense+defense pair (default \code{0.65};
+#'   defense receives \code{1 - offense_share} so total = off + def stays exact).
+#' @param add_delta_col Logical; if \code{TRUE}, attaches an \code{age_delta}
+#'   column to the returned table (default \code{FALSE}).
+#' @return A copy of \code{ratings} (as \code{data.table}) with additive age
+#'   deltas applied.
+#' @keywords internal
+apply_concave_age_delta <- function(ratings, dob = NULL, last_dates = NULL,
+                                    reference_date = Sys.Date(),
+                                    a_peak = FOOTBALL_AGE_PEAK,
+                                    c_young = FOOTBALL_AGE_C_YOUNG,
+                                    c_old = FOOTBALL_AGE_C_OLD,
+                                    rating_cols = NULL,
+                                    offense_share = 0.65,
+                                    add_delta_col = FALSE) {
+  dt <- data.table::copy(data.table::as.data.table(ratings))
+  if (!nrow(dt)) return(dt)
+
+  ref_date <- as.Date(reference_date)
+  dob_vec <- .resolve_player_date_vec(dt, dob, col_candidates = c("dob", "date_of_birth"))
+  last_vec <- .resolve_player_date_vec(dt, last_dates,
+                                       col_candidates = c("last_match_date", "last_date"))
+  # Never let a future last_match_date create a negative elapsed interval
+  last_vec <- as.Date(pmin(as.numeric(last_vec), as.numeric(ref_date)), origin = "1970-01-01")
+
+  age_now <- as.numeric(ref_date - dob_vec) / 365.25
+  age_last <- as.numeric(last_vec - dob_vec) / 365.25
+  delta <- football_age_delta(age_now, age_last,
+                              a_peak = a_peak, c_young = c_young, c_old = c_old)
+
+  if (!is.null(rating_cols)) {
+    miss <- setdiff(rating_cols, names(dt))
+    if (length(miss)) cli::cli_abort("{.arg ratings} is missing {.val {miss}}.")
+    for (cc in rating_cols) {
+      data.table::set(dt, j = cc, value = dt[[cc]] + delta)
+    }
+  } else if (all(c("panna", "panna_offense", "panna_defense") %in% names(dt))) {
+    dt[, panna_offense := panna_offense + offense_share * delta]
+    dt[, panna_defense := panna_defense + (1 - offense_share) * delta]
+    dt[, panna := panna_offense + panna_defense]
+  } else if (all(c("spmr", "ospmr", "dspmr") %in% names(dt))) {
+    dt[, ospmr := ospmr + offense_share * delta]
+    dt[, dspmr := dspmr + (1 - offense_share) * delta]
+    dt[, spmr := ospmr + dspmr]
+  } else if (all(c("epr", "epr_offensive", "epr_defensive") %in% names(dt))) {
+    dt[, epr_offensive := epr_offensive + offense_share * delta]
+    dt[, epr_defensive := epr_defensive + (1 - offense_share) * delta]
+    dt[, epr := epr_offensive + epr_defensive]
+  } else if ("panna" %in% names(dt)) {
+    dt[, panna := panna + delta]
+  } else if ("spmr" %in% names(dt)) {
+    dt[, spmr := spmr + delta]
+  } else if ("epr" %in% names(dt)) {
+    dt[, epr := epr + delta]
+  } else if ("rating" %in% names(dt)) {
+    dt[, rating := rating + delta]
+  } else {
+    cli::cli_abort("Could not infer rating columns; supply {.arg rating_cols} explicitly.")
+  }
+
+  if (isTRUE(add_delta_col)) {
+    dt[, age_delta := delta]
+  }
+
+  dt[]
+}
+
+
+#' Project as-of football player ratings via M7b_BayesPrior_Age
+#'
+#' Implements the OOS-validated \code{M7b_BayesPrior_Age} projection from
+#' per-match game logs:
+#' \enumerate{
+#'   \item Exponentially decay historical per-90 observations to each player's
+#'     last observed game-log date (\code{S_last}, \code{W_last}).
+#'   \item Measure true elapsed inactivity \code{days_inactive = max(0, as_of - last_match_date)},
+#'     using cross-league \code{all_lineups} whenever supplied so cross-league
+#'     transfers are never misclassified as injury layoffs.
+#'   \item Apply Bayesian sample-weight decay across \code{days_inactive}:
+#'     \code{rating_m1 = (S_eff + k * mu_repl) / (W_eff + k)} where
+#'     \code{S_eff = S_last * exp(-days_inactive / decay_days)} and
+#'     \code{W_eff = W_last * exp(-days_inactive / decay_days)}.
+#'   \item Add the longitudinal concave age-curve delta
+#'     \code{mu_age(a_now) - mu_age(a_last)} (gracefully \code{0} when DOB is
+#'     missing or \code{apply_age = FALSE}).
+#' }
+#'
+#' @param game_logs Per-match data.frame/data.table with \code{player_id},
+#'   \code{match_date}, \code{total_minutes} (or \code{minutes_played}), and
+#'   either \code{value_col} or \code{piero_univ_p90} / \code{piero_value_p90}
+#'   (optionally plus \code{psv_league_offset} / \code{league_offset}).
+#' @param as_of Reference \code{Date}; only matches strictly before \code{as_of}
+#'   are included.
+#' @param value_col Optional name of the per-90 value column to project. When
+#'   \code{NULL}, prefers \code{piero_univ_p90}, else \code{piero_value_p90 +
+#'   league_offset} (if offset column present), else \code{piero_value_p90}.
+#' @param dob Optional DOB lookup (named \code{Date} vector keyed by
+#'   \code{player_id}, or data.frame with \code{player_id} and \code{dob}). If
+#'   \code{NULL} and \code{game_logs} has a \code{dob} column, uses that.
+#' @param all_lineups Optional cross-league lineups table (\code{player_id},
+#'   \code{match_date}, \code{minutes_played}) used to compute true cross-league
+#'   last match dates and eliminate fake transfer gaps.
+#' @param decay_days Exponential decay time constant in days (default
+#'   \code{FOOTBALL_M7B_DECAY_DAYS} = 603.0).
+#' @param prior_games Bayesian prior strength in equivalent 90-minute games
+#'   (default \code{FOOTBALL_M7B_PRIOR_GAMES} = 9.04).
+#' @param mu_repl Replacement-level prior mean (default
+#'   \code{FOOTBALL_M7B_MU_REPL} = -0.0367).
+#' @inheritParams football_age_curve
+#' @param apply_age Logical; if \code{TRUE} (default), adds the concave
+#'   longitudinal age delta on top of \code{rating_m1}.
+#' @param min_match_minutes Minimum match minutes to include a game-log row
+#'   (default \code{15}, matching the bake-off filter).
+#' @return A \code{data.table} sorted by descending \code{rating} with columns:
+#'   \code{player_id}, \code{player_name}, \code{rating}, \code{rating_m1},
+#'   \code{rating_m0}, \code{age_delta}, \code{age_as_of},
+#'   \code{last_match_date}, \code{days_inactive}, \code{wt_games},
+#'   \code{n_games}.
+#' @keywords internal
+project_player_rating_asof <- function(game_logs,
+                                       as_of = Sys.Date(),
+                                       value_col = NULL,
+                                       dob = NULL,
+                                       all_lineups = NULL,
+                                       decay_days = FOOTBALL_M7B_DECAY_DAYS,
+                                       prior_games = FOOTBALL_M7B_PRIOR_GAMES,
+                                       mu_repl = FOOTBALL_M7B_MU_REPL,
+                                       a_peak = FOOTBALL_AGE_PEAK,
+                                       c_young = FOOTBALL_AGE_C_YOUNG,
+                                       c_old = FOOTBALL_AGE_C_OLD,
+                                       apply_age = TRUE,
+                                       min_match_minutes = 15) {
+  stopifnot(is.numeric(decay_days), length(decay_days) == 1L, decay_days > 0)
+  stopifnot(is.numeric(prior_games), length(prior_games) == 1L, prior_games >= 0)
+  as_of <- as.Date(as_of)
+
+  gl <- data.table::as.data.table(game_logs)
+  if (!all(c("player_id", "match_date") %in% names(gl))) {
+    cli::cli_abort("{.arg game_logs} must contain {.field player_id} and {.field match_date}.")
+  }
+  gl <- data.table::copy(gl)
+  gl[, player_id := as.character(player_id)]
+  gl[, match_date := as.Date(substr(as.character(match_date), 1L, 10L))]
+  if (!"total_minutes" %in% names(gl) && "minutes_played" %in% names(gl)) {
+    gl[, total_minutes := as.numeric(minutes_played)]
+  } else if (!"total_minutes" %in% names(gl)) {
+    gl[, total_minutes := 90]
+  } else {
+    gl[, total_minutes := as.numeric(total_minutes)]
+  }
+
+  # Resolve target per-90 value column
+  if (!is.null(value_col)) {
+    if (!value_col %in% names(gl)) {
+      cli::cli_abort("{.arg game_logs} is missing {.field {value_col}}.")
+    }
+    gl[, .y_val := as.numeric(get(value_col))]
+  } else if ("piero_univ_p90" %in% names(gl)) {
+    gl[, .y_val := as.numeric(piero_univ_p90)]
+  } else if ("piero_value_p90" %in% names(gl)) {
+    off_col <- intersect(c("psv_league_offset", "league_offset"), names(gl))[1L]
+    off_v <- if (!is.na(off_col)) data.table::fcoalesce(as.numeric(gl[[off_col]]), 0) else 0
+    gl[, .y_val := as.numeric(piero_value_p90) + off_v]
+  } else {
+    cli::cli_abort("Supply {.arg value_col} or include {.field piero_univ_p90}/{.field piero_value_p90}.")
+  }
+
+  gl <- gl[!is.na(match_date) & match_date < as_of &
+             is.finite(.y_val) & !is.na(total_minutes) & total_minutes >= min_match_minutes]
+  if ("match_id" %in% names(gl)) {
+    gl <- unique(gl, by = c("player_id", "match_id"))
+  }
+
+  if (!nrow(gl)) {
+    return(data.table::data.table(
+      player_id = character(0), player_name = character(0),
+      rating = numeric(0), rating_m1 = numeric(0), rating_m0 = numeric(0),
+      age_delta = numeric(0), age_as_of = numeric(0),
+      last_match_date = as.Date(character(0)), days_inactive = numeric(0),
+      wt_games = numeric(0), n_games = integer(0)
+    ))
+  }
+
+  if (!"player_name" %in% names(gl)) gl[, player_name := player_id]
+  gl[, .m_wt := pmin(pmax(total_minutes / 90, 0.15), 1.40)]
+  gl[, .last_gl := max(match_date), by = player_id]
+  gl[, .w_to_last := .m_wt * exp(-as.numeric(.last_gl - match_date) / decay_days)]
+
+  agg <- gl[, .(
+    player_name = player_name[which.max(match_date)],
+    S_last = sum(.w_to_last * .y_val),
+    W_last = sum(.w_to_last),
+    last_gl_date = max(match_date),
+    n_games = .N
+  ), by = player_id]
+
+  # Cross-league last match date hygiene (eliminates 77.6% fake transfer gaps)
+  agg[, last_match_date := last_gl_date]
+  if (!is.null(all_lineups) && nrow(all_lineups) > 0L) {
+    lu <- data.table::as.data.table(all_lineups)
+    if (all(c("player_id", "match_date") %in% names(lu))) {
+      lu_sub <- lu[, .(
+        player_id = as.character(player_id),
+        match_date = as.Date(substr(as.character(match_date), 1L, 10L)),
+        mins = if ("minutes_played" %in% names(lu)) as.numeric(minutes_played) else 1
+      )]
+      lu_sub <- lu_sub[!is.na(match_date) & match_date < as_of & !is.na(mins) & mins > 0]
+      if (nrow(lu_sub) > 0L) {
+        lu_last <- lu_sub[, .(lu_date = max(match_date)), by = player_id]
+        agg[lu_last, lu_date := i.lu_date, on = "player_id"]
+        agg[!is.na(lu_date) & lu_date > last_match_date, last_match_date := lu_date]
+        agg[, lu_date := NULL]
+      }
+    }
+  }
+
+  agg[, days_inactive := pmax(0, as.numeric(as_of - last_match_date))]
+  agg[, .dec_eff := exp(-days_inactive / decay_days)]
+  agg[, `:=`(
+    S_eff = S_last * .dec_eff,
+    W_eff = W_last * .dec_eff
+  )]
+
+  agg[, rating_m0 := (S_last + prior_games * mu_repl) / (W_last + prior_games)]
+  agg[, rating_m1 := (S_eff + prior_games * mu_repl) / (W_eff + prior_games)]
+
+  # Resolve DOB (explicit lookup takes priority, then game_logs dob column)
+  if (is.null(dob) && any(c("dob", "date_of_birth") %in% names(gl))) {
+    dob_c <- intersect(c("dob", "date_of_birth"), names(gl))[1L]
+    dob <- gl[!is.na(get(dob_c)), .(dob = get(dob_c)[1L]), by = player_id]
+  }
+  dob_vec <- .resolve_player_date_vec(agg, dob, col_candidates = c("dob", "date_of_birth"))
+  agg[, age_as_of := as.numeric(as_of - dob_vec) / 365.25]
+  age_last <- agg$age_as_of - agg$days_inactive / 365.25
+
+  if (isTRUE(apply_age)) {
+    agg[, age_delta := football_age_delta(age_as_of, age_last,
+                                          a_peak = a_peak, c_young = c_young, c_old = c_old)]
+  } else {
+    agg[, age_delta := 0]
+  }
+  agg[, rating := rating_m1 + age_delta]
+  agg[, wt_games := W_eff]
+
+  data.table::setorder(agg, -rating)
+  agg[, .(player_id, player_name, rating, rating_m1, rating_m0,
+          age_delta, age_as_of, last_match_date, days_inactive,
+          wt_games, n_games)]
+}
+
+
 #' Fit career-trait Panna (decay-weighted multi-season xRAPM)
 #'
 #' Pools every splint across all seasons into one ridge plus-minus fit, weighting
@@ -293,6 +685,17 @@ apply_age_drift <- function(ratings, dob = NULL, reference_date = Sys.Date(),
 #'   Set `NULL` or `Inf` to disable prior inactivity decay.
 #' @param prior_grace_days Inactivity grace period (days) before prior decay
 #'   begins (default `180`, leaving active/offseason players untouched).
+#' @param dob Optional DOB lookup (named \code{Date} vector keyed by
+#'   \code{player_id}, or data.frame with \code{player_id} and \code{dob}). Used
+#'   when \code{apply_age_curve = TRUE}.
+#' @param apply_age_curve Logical; if \code{TRUE}, applies the OOS-validated
+#'   additive longitudinal concave age-curve delta (\code{\link{apply_concave_age_delta}})
+#'   between each player's last match date and \code{reference_date} (default
+#'   \code{FALSE} for backwards compatibility). Players missing DOB gracefully
+#'   receive a \code{0} delta.
+#' @param all_lineups Optional cross-league lineups table passed to
+#'   \code{.compute_player_last_match_date()} so cross-league transfers never
+#'   masquerade as inactivity gaps.
 #'
 #' @return List with \code{model} (the xRAPM fit), \code{ratings} (data.table:
 #'   \code{player_id, player_name, panna, panna_offense, panna_defense,
@@ -304,7 +707,10 @@ fit_career_rapm <- function(splint_data, match_dates, skill_spm = NULL,
                             offense_prior = NULL, defense_prior = NULL,
                             fixed_lambda = NULL, lambda_formula = NULL,
                             prior_halflife_days = halflife_days,
-                            prior_grace_days = 180) {
+                            prior_grace_days = 180,
+                            dob = NULL,
+                            apply_age_curve = FALSE,
+                            all_lineups = NULL) {
   stopifnot(is.list(splint_data), !is.null(splint_data$splints), halflife_days > 0)
 
   md <- data.table::as.data.table(match_dates)
@@ -350,10 +756,15 @@ fit_career_rapm <- function(splint_data, match_dates, skill_spm = NULL,
 
   # 3b. Decay frozen priors toward 0 over elapsed player inactivity so retired
   #     players do not remain permanently pinned at their last-season skill-SPM.
-  if (!is.null(prior_halflife_days) && is.finite(prior_halflife_days)) {
+  last_dates <- NULL
+  if ((!is.null(prior_halflife_days) && is.finite(prior_halflife_days)) ||
+      isTRUE(apply_age_curve)) {
     last_dates <- .compute_player_last_match_date(
-      splint_data, md, reference_date = reference_date, skill_spm = skill_spm
+      splint_data, md, reference_date = reference_date, skill_spm = skill_spm,
+      all_lineups = all_lineups
     )
+  }
+  if (!is.null(prior_halflife_days) && is.finite(prior_halflife_days)) {
     if (length(last_dates) > 0L) {
       offense_prior <- decay_prior_by_inactivity(
         offense_prior, last_dates, reference_date,
@@ -389,6 +800,13 @@ fit_career_rapm <- function(splint_data, match_dates, skill_spm = NULL,
   data.table::setnames(ratings, c("xrapm", "offense", "defense"),
                        c("panna", "panna_offense", "panna_defense"),
                        skip_absent = TRUE)
+
+  if (isTRUE(apply_age_curve) && !is.null(dob) && !is.null(last_dates) && length(last_dates) > 0L) {
+    ratings <- apply_concave_age_delta(
+      ratings, dob = dob, last_dates = last_dates,
+      reference_date = reference_date
+    )
+  }
 
   list(model = model, ratings = ratings[],
        halflife_days = halflife_days, reference_date = reference_date)

@@ -890,3 +890,12 @@ utils::globalVariables(c("md", "mins", "nm", "cum", "x.cum", "prev_md", "prev_te
 
 # recompute_piero_percentile() (panna#507)
 utils::globalVariables(c("piero", "piero_percentile", "total_piero", "pp", "i.pp"))
+
+# M7b_BayesPrior_Age & concave longitudinal age curve (R/career_rapm.R, R/player_ratings_epv.R)
+utils::globalVariables(c(
+  ".y_val", ".m_wt", ".last_gl", ".w_to_last", "S_last", "W_last", "S_eff", "W_eff",
+  "last_gl_date", "last_match_date", "lu_date", "i.lu_date", "days_inactive", ".dec_eff",
+  "rating_m0", "rating_m1", "age_as_of", "age_delta", "rating", "piero_univ_p90",
+  ".last_epv", ".last_true", ".pid_chr", ".lu_date", ".days_eff", ".last_match_date",
+  "ospmr", "dspmr", "spmr"
+))

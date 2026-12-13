@@ -253,3 +253,45 @@ test_that("build_epr_from_net_goals defaults to half_life=600, supports verbose=
   expect_equal(res_off[player_id == "p3", epr_league_offset], -0.08, tolerance = 1e-9)
   expect_equal(res_off$epr, res_off$epr_offensive + res_off$epr_defensive, tolerance = 1e-9)
 })
+
+
+test_that("calculate_epr supports cross-league all_lineups hygiene and additive concave age delta", {
+  ref <- as.Date("2025-06-01")
+  pgd <- data.frame(
+    player_id = c(rep("p_inj", 5), rep("p_trn", 5), rep("p_nodob", 5)),
+    player_name = c(rep("Injured", 5), rep("Transferred", 5), rep("NoDOB", 5)),
+    match_id = paste0("m", 1:15),
+    match_date = rep(as.Date("2024-06-01") + seq(0, 60, 15), 3),
+    minutes_played = rep(90, 15),
+    epv_offensive = rep(0.6, 15),
+    epv_defensive = rep(0.2, 15),
+    stringsAsFactors = FALSE
+  )
+  dob <- data.frame(
+    player_id = c("p_inj", "p_trn", "p_nodob"),
+    dob = as.Date(c("1986-06-01", "1986-06-01", NA)),
+    stringsAsFactors = FALSE
+  )
+  all_lu <- data.frame(
+    player_id = "p_trn",
+    match_date = as.Date("2025-05-20"),
+    minutes_played = 90,
+    stringsAsFactors = FALSE
+  )
+
+  # Default call (no age, no all_lineups)
+  base <- calculate_epr(pgd, ref_date = ref)
+  # With cross-league lineups + additive concave age delta
+  m7b <- calculate_epr(pgd, ref_date = ref, dob = dob, apply_age = TRUE, all_lineups = all_lu)
+
+  # Transferred player is NOT falsely penalized for a 300d single-league gap
+  expect_gt(m7b[player_id == "p_trn", wt_games], m7b[player_id == "p_inj", wt_games])
+  expect_gt(m7b[player_id == "p_trn", epr], m7b[player_id == "p_inj", epr])
+
+  # 39yo injured player gets negative concave age delta vs M1 baseline
+  expect_lt(m7b[player_id == "p_inj", epr], base[player_id == "p_inj", epr])
+  # Missing-DOB player gets graceful 0 age delta (exact match to base)
+  expect_equal(m7b[player_id == "p_nodob", epr], base[player_id == "p_nodob", epr], tolerance = 1e-12)
+  # Identity epr == epr_offensive + epr_defensive holds everywhere
+  expect_equal(m7b$epr, m7b$epr_offensive + m7b$epr_defensive, tolerance = 1e-12)
+})
