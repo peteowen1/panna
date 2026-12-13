@@ -373,3 +373,181 @@ adjust_football_totals_context <- function(pred_home_goals,
   )]
   out
 }
+
+# Known European retractable-roof stadiums shielded during rain/high wind
+.PANNA_RETRACTABLE_ROOF_RE <- paste(
+  c(
+    "santiago bernab", "bernabeu", "veltins[- ]arena", "arena aufschalke",
+    "deutsche bank park", "waldstadion", "commerzbank",
+    "pierre[- ]mauroy", "decathlon arena",
+    "johan cruijff", "johan cruyff", "amsterdam arena", "gelredome"
+  ),
+  collapse = "|"
+)
+
+# Frozen Euro-10 Kickoff-Hour Weather O/U 2.5 Offset-Logistic Calibrator
+# Fitted strictly on Tune < 2025-07-01 (n = 13,775, L2 lambda = 1000.0) in
+# data-raw/eval_football_weather_ou25_oos.py; validated ONE-SHOT on untouched
+# Holdout >= 2025-07-01 (n = 3,917): dLL = -0.000948, 95% CI [-0.001721, -0.000165],
+# p = 0.0195 (MODEL BETTER), a* = 1.000 (T-24h); dLL = -0.000818, p = 0.039 (T-60m).
+# Physics: wind -> Under, rain (match + pre-3h) & warm temp -> Over.
+.PANNA_OU25_KICKOFF_WX_PARAMS <- list(
+  mu = c(
+    wind_ex15 = 2.338211,
+    log_rain_2h = 0.116986,
+    log_rain_pre3h = 0.174820,
+    heavy_wind = 0.032523,
+    heavy_rain = 0.016987,
+    temp_c_centered = -0.930595
+  ),
+  sd = c(
+    wind_ex15 = 4.563402,
+    log_rain_2h = 0.315900,
+    log_rain_pre3h = 0.398907,
+    heavy_wind = 0.177384,
+    heavy_rain = 0.129224,
+    temp_c_centered = 6.629533
+  ),
+  beta_std = c(
+    wind_ex15 = -0.006786,
+    log_rain_2h = 0.029689,
+    log_rain_pre3h = 0.016991,
+    heavy_wind = -0.020020,
+    heavy_rain = 0.005720,
+    temp_c_centered = 0.026170
+  )
+)
+
+#' Apply Validated Kickoff-Hour Weather Calibration to O/U 2.5 Probabilities
+#'
+#' Applies the frozen Euro-10 kickoff-hour weather offset-logistic calibrator
+#' (`wind -> Under`, `rain & temperature -> Over`) on top of baseline Over 2.5
+#' probabilities. Fitted strictly on `< 2025-07-01` (`n = 13,775`, `L2 = 1000`)
+#' and validated one-shot on the untouched `>= 2025-07-01` holdout (`n = 3,917`,
+#' `delta_ll = -0.000948`, `p = 0.0195` MODEL BETTER, `a* = 1.000`).
+#'
+#' Automatically shields known European retractable-roof stadiums when
+#' `roof_closed = TRUE` or when `rain_mm >= 0.5` or `wind_kmh >= 25.0`. Any
+#' missing (`NA`/non-finite) weather inputs gracefully fall back to zero shift
+#' (preserving the exact baseline `prob_over25`).
+#'
+#' @param prob_over25 Numeric vector of baseline Over 2.5 probabilities in `(0, 1)`.
+#' @param wind_kmh Kickoff 2-hour mean 10m wind speed in km/h (`NA` skips wind).
+#' @param rain_mm Kickoff 2-hour cumulative rainfall in mm (`NA` skips match rain).
+#' @param rain_pre3h_mm Pre-match 3-hour cumulative rainfall in mm (`NA` skips).
+#' @param temp_c Kickoff ambient temperature in Celsius (`NA` skips temperature).
+#' @param roof_closed Logical vector indicating closed stadium roof (default `FALSE`).
+#' @param venue Optional character vector of stadium names for automatic
+#'   retractable-roof shielding.
+#' @param max_logit_shift Maximum absolute logit shift cap for safety (default `0.50`).
+#' @return A `data.frame` with `prob_over25`, `weather_logit_shift`, `roof_closed`,
+#'   and `weather_applied`.
+#' @export
+apply_kickoff_weather_ou25 <- function(prob_over25,
+                                       wind_kmh = NA_real_,
+                                       rain_mm = NA_real_,
+                                       rain_pre3h_mm = NA_real_,
+                                       temp_c = NA_real_,
+                                       roof_closed = FALSE,
+                                       venue = NULL,
+                                       max_logit_shift = 0.50) {
+  p0 <- as.numeric(prob_over25)
+  n <- length(p0)
+  if (n == 0L) {
+    return(data.frame(
+      prob_over25 = numeric(0L),
+      weather_logit_shift = numeric(0L),
+      roof_closed = logical(0L),
+      weather_applied = logical(0L)
+    ))
+  }
+
+  rep_num_na <- function(x) {
+    if (is.null(x) || length(x) == 0L) return(rep(NA_real_, n))
+    v <- rep_len(suppressWarnings(as.numeric(x)), n)
+    ifelse(is.finite(v), v, NA_real_)
+  }
+
+  w <- rep_num_na(wind_kmh)
+  r2 <- rep_num_na(rain_mm)
+  r3 <- rep_num_na(rain_pre3h_mm)
+  tc <- rep_num_na(temp_c)
+
+  rc <- rep_len(as.logical(roof_closed), n)
+  rc[is.na(rc)] <- FALSE
+
+  if (!is.null(venue) && length(venue) > 0L) {
+    vn <- tolower(trimws(rep_len(as.character(venue), n)))
+    is_ret <- !is.na(vn) & grepl(.PANNA_RETRACTABLE_ROOF_RE, vn, perl = TRUE)
+    bad_wx <- (!is.na(r2) & r2 >= 0.5) | (!is.na(w) & w >= 25.0)
+    rc <- rc | (is_ret & bad_wx)
+  }
+
+  # Shield wind & rain when roof is closed (ambient temperature stays active)
+  w_eff <- ifelse(rc & !is.na(w), 0.0, pmax(0.0, w))
+  r2_eff <- ifelse(rc & !is.na(r2), 0.0, pmax(0.0, r2))
+  r3_eff <- ifelse(rc & !is.na(r3), 0.0, pmax(0.0, r3))
+
+  applied <- !is.na(w_eff) | !is.na(r2_eff) | !is.na(r3_eff) | !is.na(tc)
+
+  par <- .PANNA_OU25_KICKOFF_WX_PARAMS
+  contrib <- function(val, nm) {
+    ifelse(is.na(val), 0.0, ((val - par$mu[[nm]]) / par$sd[[nm]]) * par$beta_std[[nm]])
+  }
+
+  shift <- contrib(pmax(0.0, w_eff - 15.0), "wind_ex15") +
+    contrib(as.numeric(w_eff >= 30.0), "heavy_wind") +
+    contrib(log1p(r2_eff), "log_rain_2h") +
+    contrib(as.numeric(r2_eff >= 3.0), "heavy_rain") +
+    contrib(log1p(r3_eff), "log_rain_pre3h") +
+    contrib(tc - 14.0, "temp_c_centered")
+
+  cap <- abs(as.numeric(max_logit_shift))
+  shift <- ifelse(applied, pmax(-cap, pmin(cap, shift)), 0.0)
+
+  p_out <- p0
+  ok_p <- is.finite(p0) & applied
+  if (any(ok_p)) {
+    p_clip <- pmin(1.0 - 1e-6, pmax(1e-6, p0[ok_p]))
+    p_out[ok_p] <- stats::plogis(stats::qlogis(p_clip) + shift[ok_p])
+  }
+
+  data.frame(
+    prob_over25 = p_out,
+    weather_logit_shift = shift,
+    roof_closed = rc,
+    weather_applied = applied
+  )
+}
+
+#' Apply Kickoff-Hour Weather O/U 2.5 Calibration to a Predictions Data Frame
+#'
+#' Convenience wrapper around [apply_kickoff_weather_ou25()] for live prediction
+#' pipelines (`07_predict_fixtures.R`). Auto-detects kickoff-hour weather columns
+#' (`wind_kmh`/`wind_avg`, `rain_mm`/`precipitation_total`, `rain_pre3h_mm`,
+#' `temp_c`/`temp_avg`, `roof_closed`, `venue`/`venue_name`) and gracefully falls
+#' back to the unadjusted baseline when weather columns are absent or `NA`.
+#'
+#' @param df Data frame containing baseline Over 2.5 probabilities and optional
+#'   weather columns.
+#' @param prob_col Name of the Over 2.5 probability column (default `"prob_over25"`).
+#' @return A `data.frame` from [apply_kickoff_weather_ou25()] aligned to `df`.
+#' @export
+apply_kickoff_weather_ou25_df <- function(df, prob_col = "prob_over25") {
+  if (!is.data.frame(df) || !prob_col %in% names(df)) {
+    cli::cli_abort("`df` must be a data.frame containing column {.val {prob_col}}.")
+  }
+  pick_col <- function(cands, default = NA_real_) {
+    hit <- intersect(cands, names(df))
+    if (length(hit) > 0L) df[[hit[1L]]] else default
+  }
+  apply_kickoff_weather_ou25(
+    prob_over25 = df[[prob_col]],
+    wind_kmh = pick_col(c("wind_kmh", "kickoff_wind_kmh", "wind_avg")),
+    rain_mm = pick_col(c("rain_mm", "kickoff_rain_mm", "precipitation_total")),
+    rain_pre3h_mm = pick_col(c("rain_pre3h_mm", "kickoff_rain_pre3h_mm")),
+    temp_c = pick_col(c("temp_c", "kickoff_temp_c", "temp_avg")),
+    roof_closed = pick_col(c("roof_closed"), default = FALSE),
+    venue = pick_col(c("venue", "venue_name"), default = NULL)
+  )
+}
