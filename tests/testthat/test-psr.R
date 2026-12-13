@@ -2092,7 +2092,7 @@ test_that("fit_spmr weights recent seasons more heavily", {
     player_id = "p1", season_end_year = c(2024L, 2025L, 2026L),
     offense_spm = c(0, 0, 0), defense_spm = c(0, 0, 1), spm = c(0, 0, 1),
     total_minutes = 1000)
-  out <- fit_spmr(sspm, halflife_seasons = 1)
+  out <- fit_spmr(sspm, halflife_seasons = 1, min_prior_minutes = 0)
   # weights 0.25 / 0.5 / 1 -> the 2026 value carries 1/1.75 of the total
   expect_equal(out$spmr, 1/1.75, tolerance = 1e-8)
   expect_equal(out$ref_season, 2026L)
@@ -2106,16 +2106,16 @@ test_that("fit_spmr weights by MINUTES as well as recency", {
     player_id = c("full","cameo"), season_end_year = 2026L,
     offense_spm = 0, defense_spm = 1, spm = 1,
     total_minutes = c(3000, 100))
-  out <- fit_spmr(sspm, min_minutes = 90)
-  # single season each, so the weighted mean is the same -- minutes matter only
-  # ACROSS seasons. This pins that behaviour rather than leaving it implied.
+  out <- fit_spmr(sspm, min_minutes = 90, min_prior_minutes = 0)
+  # single season each, so the unshrunk weighted mean is the same -- minutes
+  # matter across seasons (and in shrinkage when min_prior_minutes > 0).
   expect_equal(out[player_id == "full"]$spmr, out[player_id == "cameo"]$spmr)
   sspm2 <- data.table::data.table(
     player_id = "p", season_end_year = c(2025L, 2026L),
     offense_spm = 0, defense_spm = c(0, 1), spm = c(0, 1),
     total_minutes = c(3000, 100))
   # recent season is up-weighted 2x by recency but 30x down by minutes
-  expect_lt(fit_spmr(sspm2, halflife_seasons = 1)$spmr, 0.1)
+  expect_lt(fit_spmr(sspm2, halflife_seasons = 1, min_prior_minutes = 0)$spmr, 0.1)
 })
 
 test_that("fit_spmr stamps a sign convention and the assert enforces it", {
@@ -2144,7 +2144,7 @@ test_that("fit_spmr refuses a table missing required columns", {
 # of them exercises only the early-return path. These three force the real
 # branch, its fallback, and the coverage floor beside it.
 
-test_that("fit_spmr's shrinkage pulls low-minute players toward the mean", {
+test_that("fit_spmr's shrinkage pulls low-minute players toward the prior", {
   # 400 players with real talent spread, observed with noise that scales as
   # 1/minutes -- the exact structure shrink_col() assumes. Minutes span three
   # orders of magnitude so the deciles are well separated and the lm() branch
@@ -2160,11 +2160,11 @@ test_that("fit_spmr's shrinkage pulls low-minute players toward the mean", {
   out <- fit_spmr(sspm, min_minutes = 90, min_prior_minutes = 0)
   data.table::setkey(out, player_id)
   got <- out[paste0("p", seq_len(n))]$spmr
-  m0  <- sum(obs * mins) / sum(mins)
+  m0  <- 0
 
   # Shrinkage actually happened -- not the identity early-return.
   expect_false(isTRUE(all.equal(got, obs)))
-  # Every value moved toward the grand mean, never past it or away from it.
+  # Every value moved toward replacement level (prior_mean = 0), never past it.
   expect_true(all(abs(got - m0) <= abs(obs - m0) + 1e-12))
   # And it is minutes-ordered: the thinnest sample is pulled hardest.
   pull <- abs(obs - m0) - abs(got - m0)
@@ -2173,6 +2173,44 @@ test_that("fit_spmr's shrinkage pulls low-minute players toward the mean", {
   expect_gt(mean(pull[lo]), mean(pull[hi]))
   # The point of the exercise: shrunk estimates track true talent better.
   expect_gt(stats::cor(got, talent), stats::cor(obs, talent))
+})
+
+test_that("fit_spmr decays retired players cleanly toward 0 even with huge career minutes", {
+  # Five players with IDENTICAL elite seasonal SPM (+0.20) and 3,000 mins/yr
+  # across 5 seasons, differing only in when they stopped playing relative to
+  # ref_season = 2026. Previously, .w cancelled out and raw total_minutes
+  # (15,000) prevented any shrinkage, leaving 5-year-retired legends pinned at ~0.20.
+  make_career <- function(pid, last_yr) {
+    yrs <- seq(last_yr - 4L, last_yr)
+    data.table::data.table(
+      player_id = pid, season_end_year = yrs,
+      offense_spm = 0.12, defense_spm = 0.08, spm = 0.20,
+      total_minutes = 3000
+    )
+  }
+  sspm <- data.table::rbindlist(list(
+    make_career("active",  2026L),
+    make_career("ret_1yr", 2025L),
+    make_career("ret_2yr", 2024L),
+    make_career("ret_3yr", 2023L),
+    make_career("ret_5yr", 2021L)
+  ))
+  out <- fit_spmr(sspm, ref_season = 2026L, halflife_seasons = 1,
+                  min_prior_minutes = 900)
+  data.table::setkey(out, player_id)
+
+  # Strictly monotonic decay with inactivity gap across spmr, ospmr, and dspmr.
+  vals <- out[c("active", "ret_1yr", "ret_2yr", "ret_3yr", "ret_5yr")]$spmr
+  expect_true(all(diff(vals) < 0))
+  # Active full-season starter retains >80% of their +0.20 rating (eff_w = 5,812.5).
+  expect_gt(out["active"]$spmr, 0.16)
+  # 3-year retired player is heavily decayed (<0.09); 5-year retired decays close to 0 (<0.04).
+  expect_lt(out["ret_3yr"]$spmr, 0.09)
+  expect_lt(out["ret_5yr"]$spmr, 0.04)
+  expect_gt(out["ret_5yr"]$spmr, 0)
+  # Both offensive and defensive halves decay smoothly toward 0.
+  expect_lt(out["ret_5yr"]$ospmr, 0.025)
+  expect_lt(out["ret_5yr"]$dspmr, 0.02)
 })
 
 test_that("fit_spmr leaves values ALONE when variance is minutes-independent and min_prior_minutes = 0", {

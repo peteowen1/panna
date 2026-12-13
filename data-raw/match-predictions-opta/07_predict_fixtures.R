@@ -329,6 +329,25 @@ if (nrow(fixtures) == 0) {
     var_h = 0.02, var_a = 0.02
   )
 
+  # Apply validated Euro-10 kickoff-hour weather O/U 2.5 calibration (wind -> Under,
+  # rain & temp -> Over; p = 0.0195 MODEL BETTER on n = 3,917 untouched holdout).
+  # Gracefully falls back to unadjusted Dixon-Coles prob_over25 when weather is absent/NA.
+  prob_over25_final <- deriv_dc$prob_over25
+  tryCatch({
+    wx_in <- fixtures
+    wx_in$prob_over25 <- prob_over25_final
+    wx_adj <- apply_kickoff_weather_ou25_df(wx_in, prob_col = "prob_over25")
+    n_wx <- sum(wx_adj$weather_applied, na.rm = TRUE)
+    if (n_wx > 0L) {
+      prob_over25_final <- wx_adj$prob_over25
+      message(sprintf("  Applied kickoff-weather O/U 2.5 calibration to %d/%d match(es)", n_wx, nrow(fixtures)))
+    } else {
+      message("  Kickoff-weather O/U 2.5 calibration: no weather columns/values present (graceful fallback to Dixon-Coles O/U 2.5)")
+    }
+  }, error = function(e) {
+    message("  WARNING: Kickoff-weather O/U 2.5 calibration skipped (graceful fallback): ", conditionMessage(e))
+  })
+
   predictions <- data.frame(
     match_id = fixtures$match_id,
     match_date = fixtures$match_date,
@@ -341,7 +360,7 @@ if (nrow(fixtures) == 0) {
     prob_H = round(probs[, 1], 3),
     prob_D = round(probs[, 2], 3),
     prob_A = round(probs[, 3], 3),
-    prob_over25 = round(deriv_dc$prob_over25, 3),
+    prob_over25 = round(prob_over25_final, 3),
     prob_btts = round(deriv_dc$prob_btts, 3),
     prob_ah_h_m15 = round(deriv_dc$prob_ah_h_m15, 3),
     prob_ah_h_00 = round(probs[, 1] / pmax(1e-9, probs[, 1] + probs[, 3]), 3),

@@ -144,3 +144,52 @@ test_that("compute_opta_totals_tactics is strictly causal and high_line_sum lift
   expect_equal(bf$away_n_u23[2], 1)
   expect_equal(bf$diff_u23[2], 2)
 })
+
+test_that("apply_kickoff_weather_ou25 applies validated wind-Under / rain+temp-Over physics with roof shielding and NA fallback", {
+  p0 <- 0.54
+  # Baseline reference weather (calm, dry, 13C)
+  calm <- apply_kickoff_weather_ou25(p0, wind_kmh = 10, rain_mm = 0, rain_pre3h_mm = 0, temp_c = 13)
+  expect_true(calm$weather_applied)
+
+  # Strong wind shifts O/U 2.5 strictly UNDER relative to calm
+  windy <- apply_kickoff_weather_ou25(p0, wind_kmh = 35, rain_mm = 0, rain_pre3h_mm = 0, temp_c = 13)
+  expect_lt(windy$prob_over25, calm$prob_over25)
+  expect_lt(windy$weather_logit_shift, calm$weather_logit_shift)
+
+  # Heavy rain (match + pre-match soaking) shifts O/U 2.5 strictly OVER relative to dry
+  rainy <- apply_kickoff_weather_ou25(p0, wind_kmh = 10, rain_mm = 4.5, rain_pre3h_mm = 3.0, temp_c = 13)
+  expect_gt(rainy$prob_over25, calm$prob_over25)
+
+  # Warm temperature shifts O/U 2.5 strictly OVER relative to cold
+  cold <- apply_kickoff_weather_ou25(p0, wind_kmh = 10, rain_mm = 0, rain_pre3h_mm = 0, temp_c = 2)
+  warm <- apply_kickoff_weather_ou25(p0, wind_kmh = 10, rain_mm = 0, rain_pre3h_mm = 0, temp_c = 26)
+  expect_gt(warm$prob_over25, cold$prob_over25)
+
+  # Retractable-roof shielding zeroes wind & rain at Santiago Bernabeu during storm
+  open_storm <- apply_kickoff_weather_ou25(p0, wind_kmh = 38, rain_mm = 5.0, rain_pre3h_mm = 4.0, temp_c = 13, venue = "Anfield")
+  roof_storm <- apply_kickoff_weather_ou25(p0, wind_kmh = 38, rain_mm = 5.0, rain_pre3h_mm = 4.0, temp_c = 13, venue = "Santiago Bernabeu")
+  expect_false(open_storm$roof_closed)
+  expect_true(roof_storm$roof_closed)
+  expect_equal(roof_storm$prob_over25, calm$prob_over25, tolerance = 1e-10)
+
+  # Graceful NA fallback: all-NA row returns exact baseline probability untouched
+  miss <- apply_kickoff_weather_ou25(c(0.50, 0.62), wind_kmh = c(NA_real_, 35), rain_mm = c(NA_real_, 0), temp_c = c(NA_real_, 13))
+  expect_false(miss$weather_applied[1])
+  expect_equal(miss$prob_over25[1], 0.50, tolerance = 1e-12)
+  expect_equal(miss$weather_logit_shift[1], 0.0, tolerance = 1e-12)
+  expect_true(miss$weather_applied[2])
+  expect_lt(miss$prob_over25[2], 0.62)
+
+  # Data-frame wrapper gracefully falls back when weather columns are completely absent
+  df_no_wx <- data.frame(match_id = c("a", "b"), prob_over25 = c(0.48, 0.57))
+  res_no_wx <- apply_kickoff_weather_ou25_df(df_no_wx)
+  expect_equal(res_no_wx$prob_over25, df_no_wx$prob_over25, tolerance = 1e-12)
+  expect_true(all(!res_no_wx$weather_applied))
+
+  # Data-frame wrapper picks up wind_kmh/rain_mm/temp_c when present
+  df_wx <- data.frame(prob_over25 = c(0.54, 0.54), wind_kmh = c(35, 10), rain_mm = c(0, 4.5), temp_c = c(10, 22))
+  res_wx <- apply_kickoff_weather_ou25_df(df_wx)
+  expect_true(all(res_wx$weather_applied))
+  expect_lt(res_wx$prob_over25[1], 0.54)
+  expect_gt(res_wx$prob_over25[2], 0.54)
+})

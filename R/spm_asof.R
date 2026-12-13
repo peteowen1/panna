@@ -284,11 +284,18 @@ fit_expanding_skill_spm <- function(skill_features, pooled_rapm_ratings, cutoff_
                                  weight_by_minutes = TRUE, weight_transform = "sqrt",
                                  verbose = 0)
 
+  .meta_cols <- intersect(c("player_id", "season_end_year", "date"), names(player_stats))
+  .prior_meta <- player_stats[, .meta_cols, drop = FALSE]
+  if ("date" %in% names(.prior_meta)) {
+    names(.prior_meta)[names(.prior_meta) == "date"] <- "last_date"
+  }
+
   offense_glmnet_pred <- calculate_spm_ratings(player_stats, offense_spm_glmnet)
   offense_xgb_pred <- calculate_spm_ratings_xgb(player_stats, offense_spm_xgb)
   offense_spm_ratings <- offense_glmnet_pred %>%
     dplyr::rename(off_glmnet = spm) %>%
     dplyr::inner_join(offense_xgb_pred %>% dplyr::select(player_id, off_xgb = spm), by = "player_id") %>%
+    dplyr::left_join(.prior_meta, by = "player_id") %>%
     dplyr::mutate(offense_spm = 0.5 * off_glmnet + 0.5 * off_xgb)
 
   defense_glmnet_pred <- calculate_spm_ratings(player_stats, defense_spm_glmnet)
@@ -296,6 +303,7 @@ fit_expanding_skill_spm <- function(skill_features, pooled_rapm_ratings, cutoff_
   defense_spm_ratings <- defense_glmnet_pred %>%
     dplyr::rename(def_glmnet = spm) %>%
     dplyr::inner_join(defense_xgb_pred %>% dplyr::select(player_id, def_xgb = spm), by = "player_id") %>%
+    dplyr::left_join(.prior_meta, by = "player_id") %>%
     dplyr::mutate(defense_spm = 0.5 * def_glmnet + 0.5 * def_xgb)
 
   list(

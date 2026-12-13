@@ -383,12 +383,22 @@ defense_spm_xgb <- fit_spm_xgb(defense_train, predictor_cols = defense_cols,
                                  weight_by_minutes = TRUE, weight_transform = "sqrt",
                                  verbose = 0)
 
-# O/D Predictions
+# O/D Predictions — carry each player's last-active season/date alongside their
+# prior so downstream consumers (fit_career_rapm() / decay_prior_by_inactivity())
+# can decay frozen priors toward 0 over elapsed inactivity rather than pinning
+# retired players at their final season's skill-SPM forever.
+.meta_cols <- intersect(c("player_id", "season_end_year", "date"), names(player_stats))
+.prior_meta <- player_stats[, .meta_cols, drop = FALSE]
+if ("date" %in% names(.prior_meta)) {
+  names(.prior_meta)[names(.prior_meta) == "date"] <- "last_date"
+}
+
 offense_glmnet_pred <- calculate_spm_ratings(player_stats, offense_spm_glmnet)
 offense_xgb_pred <- calculate_spm_ratings_xgb(player_stats, offense_spm_xgb)
 offense_spm_ratings <- offense_glmnet_pred %>%
   rename(off_glmnet = spm) %>%
   inner_join(offense_xgb_pred %>% select(player_id, off_xgb = spm), by = "player_id") %>%
+  left_join(.prior_meta, by = "player_id") %>%
   mutate(offense_spm = 0.5 * off_glmnet + 0.5 * off_xgb)
 
 defense_glmnet_pred <- calculate_spm_ratings(player_stats, defense_spm_glmnet)
@@ -396,6 +406,7 @@ defense_xgb_pred <- calculate_spm_ratings_xgb(player_stats, defense_spm_xgb)
 defense_spm_ratings <- defense_glmnet_pred %>%
   rename(def_glmnet = spm) %>%
   inner_join(defense_xgb_pred %>% select(player_id, def_xgb = spm), by = "player_id") %>%
+  left_join(.prior_meta, by = "player_id") %>%
   mutate(defense_spm = 0.5 * def_glmnet + 0.5 * def_xgb)
 
 cat("Offense SPM predictions:", nrow(offense_spm_ratings), "\n")
