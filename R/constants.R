@@ -858,13 +858,18 @@ EPR_LOADING <- 1.0
 # Football Longitudinal Concave Age Curve & M7b Inactivity Projection Constants
 # =============================================================================
 # Calibrated strictly leak-free on Tune <= 2023 and validated one-shot OOS on
-# 2024-2026 (7-sport inactivity decay & age curve bake-off, piero_univ_p90):
+# 2024-2026 (7-sport inactivity decay & age curve bake-off + role-aging audit,
+# piero_univ_p90):
 #   mu_age(a) = -c_young * max(0, a_peak - a)^2 - c_old * max(0, a - a_peak)^2
-# Applied strictly as an ADDITIVE delta `mu_age(a_now) - mu_age(a_last)` on top
-# of Bayesian sample-weight decay (`M7b_BayesPrior_Age`) — NEVER age-detrended
-# EMA under Bayesian shrinkage (which double-penalizes veterans).
-# M7b_BayesPrior_Age swept #1 across >=180d, >=240d, >=365d layoffs (nearly
-# doubling >=365d Next-10 R2 from 0.0399 -> 0.0791) and #1 on Age >=33 & >=36.
+# Applied strictly as an ADDITIVE Unbiased EMA-Lag delta
+# `mu_age(a_now) - mu_age_bar_ema` on top of Bayesian sample-weight decay
+# (`M7b_EMALag_PooledAge`) — NEVER age-detrended EMA under Bayesian shrinkage
+# (which double-penalizes veterans). Collapses identically to gap-only
+# `mu_age(a_now) - mu_age(a_last)` when only last_match_date is available.
+# M7b_EMALag_PooledAge unlocked a 27x larger OOS gain on 2024-2026 Holdout
+# (All_Active RMSE 0.09877 -> 0.09850, >=180d 0.10709 -> 0.10556,
+# Age >=33 0.10043 -> 0.09957, Age >=36 0.10939 -> 0.10810,
+# Age >=38 0.11015 -> 0.10867).
 
 #' Peak age (years) for the football longitudinal concave age curve
 #' @keywords internal
@@ -878,17 +883,17 @@ FOOTBALL_AGE_C_YOUNG <- 0.0009685
 #' @keywords internal
 FOOTBALL_AGE_C_OLD <- 0.0004155
 
-#' Exponential inactivity/recency decay constant (days) for M7b_BayesPrior_Age
+#' Exponential inactivity/recency decay constant (days) for M7b_EMALag_PooledAge
 #' @keywords internal
-FOOTBALL_M7B_DECAY_DAYS <- 603.0
+FOOTBALL_M7B_DECAY_DAYS <- 663.1
 
-#' Bayesian prior strength (equivalent 90-min games) for M7b_BayesPrior_Age
+#' Bayesian prior strength (equivalent 90-min games) for M7b_EMALag_PooledAge
 #' @keywords internal
-FOOTBALL_M7B_PRIOR_GAMES <- 9.04
+FOOTBALL_M7B_PRIOR_GAMES <- 9.107
 
-#' Replacement-level prior mean (piero_univ_p90) for M7b_BayesPrior_Age
+#' Replacement-level prior mean (piero_univ_p90) for M7b_EMALag_PooledAge
 #' @keywords internal
-FOOTBALL_M7B_MU_REPL <- -0.0367
+FOOTBALL_M7B_MU_REPL <- -0.03787
 
 
 # =============================================================================

@@ -319,3 +319,161 @@ test_that("project_player_rating_asof implements exact M7b_BayesPrior_Age with c
     (W_eff + FOOTBALL_M7B_PRIOR_GAMES)
   expect_equal(r_inj$rating_m1, expected_m1, tolerance = 1e-10)
 })
+
+
+test_that("Unbiased EMA-Lag adjusts active veterans down, active 20yo up, collapses to gap on 1 match, and preserves all identities", {
+  as_of <- as.Date("2026-05-01")
+  # Weekly appearances for 4 years (200 matches ending 7 days before as_of)
+  weekly_dates <- seq(as_of - 7L - 7L * 199L, as_of - 7L, by = "7 days")
+  make_weekly <- function(pid, val = 0.15) {
+    data.table::data.table(
+      player_id = pid,
+      player_name = pid,
+      match_id = paste0(pid, "_", seq_along(weekly_dates)),
+      match_date = weekly_dates,
+      total_minutes = 90,
+      piero_univ_p90 = val
+    )
+  }
+  gl <- data.table::rbindlist(list(
+    make_weekly("vet38"),
+    make_weekly("young20"),
+    make_weekly("nodob"),
+    # Single-match player: EMA-Lag must equal gap-only identically
+    data.table::data.table(
+      player_id = "one_game", player_name = "one_game",
+      match_id = "og_1", match_date = as_of - 200L,
+      total_minutes = 90, piero_univ_p90 = 0.15
+    )
+  ))
+  dob <- data.frame(
+    player_id = c("vet38", "young20", "nodob", "one_game"),
+    dob = as.Date(c("1988-05-01", "2006-05-01", NA, "1988-05-01")),
+    stringsAsFactors = FALSE
+  )
+
+  res_lag <- project_player_rating_asof(gl, as_of = as_of, dob = dob, age_mode = "ema_lag")
+  res_gap <- project_player_rating_asof(gl, as_of = as_of, dob = dob, age_mode = "gap")
+
+  # Hand-verify exact Unbiased EMA-Lag formula for active 38yo & active 20yo
+  w_ref <- exp(-as.numeric(max(weekly_dates) - weekly_dates) / FOOTBALL_M7B_DECAY_DAYS)
+  age_v38_i <- as.numeric(weekly_dates - as.Date("1988-05-01")) / 365.25
+  age_y20_i <- as.numeric(weekly_dates - as.Date("2006-05-01")) / 365.25
+  expected_delta_v38 <- football_age_curve(as.numeric(as_of - as.Date("1988-05-01")) / 365.25) -
+    sum(w_ref * football_age_curve(age_v38_i)) / sum(w_ref)
+  expected_delta_y20 <- football_age_curve(as.numeric(as_of - as.Date("2006-05-01")) / 365.25) -
+    sum(w_ref * football_age_curve(age_y20_i)) / sum(w_ref)
+
+  v38_lag <- res_lag[player_id == "vet38"]
+  v38_gap <- res_gap[player_id == "vet38"]
+  y20_lag <- res_lag[player_id == "young20"]
+  y20_gap <- res_gap[player_id == "young20"]
+
+  expect_equal(v38_lag$age_delta, expected_delta_v38, tolerance = 1e-10)
+  expect_equal(y20_lag$age_delta, expected_delta_y20, tolerance = 1e-10)
+  # Active 38yo playing weekly gets material negative EMA-Lag (~-0.015), >> gap-only (~-0.0002)
+  expect_lt(v38_lag$age_delta, -0.010)
+  expect_lt(v38_lag$age_delta, v38_gap$age_delta - 0.010)
+  expect_gt(v38_lag$age_as_of - v38_lag$age_bar_ema, 1.0)
+  # Active 20yo playing weekly gets positive upward maturation EMA-Lag, >> gap-only
+  expect_gt(y20_lag$age_delta, 0.010)
+  expect_gt(y20_lag$age_delta, y20_gap$age_delta + 0.010)
+  # Single-match player collapses identically to gap-only
+  expect_equal(res_lag[player_id == "one_game", age_delta],
+               res_gap[player_id == "one_game", age_delta], tolerance = 1e-12)
+  # Missing DOB gracefully gets 0 delta
+  expect_equal(res_lag[player_id == "nodob", age_delta], 0, tolerance = 1e-12)
+  # Zero double-penalty: exact additive identity rating == rating_m1 + age_delta
+  expect_equal(res_lag$rating, res_lag$rating_m1 + res_lag$age_delta, tolerance = 1e-12)
+
+  # apply_concave_age_delta with match_history + graceful gap fallback + SPMR identity
+  spmr_tbl <- data.table::data.table(
+    player_id = c("vet38", "young20", "gap_only", "nodob"),
+    ospmr = rep(0.10, 4),
+    dspmr = rep(0.05, 4),
+    spmr = rep(0.15, 4)
+  )
+  dob2 <- data.frame(
+    player_id = c("vet38", "young20", "gap_only", "nodob"),
+    dob = as.Date(c("1988-05-01", "2006-05-01", "1988-05-01", NA)),
+    stringsAsFactors = FALSE
+  )
+  last_d <- c(vet38 = as_of - 7L, young20 = as_of - 7L,
+              gap_only = as_of - 365L, nodob = as_of - 7L)
+  adj_spmr <- apply_concave_age_delta(
+    spmr_tbl, dob = dob2, last_dates = last_d, reference_date = as_of,
+    match_history = gl, add_delta_col = TRUE
+  )
+  expect_equal(adj_spmr[player_id == "vet38", age_delta], expected_delta_v38, tolerance = 1e-10)
+  expect_equal(adj_spmr[player_id == "young20", age_delta], expected_delta_y20, tolerance = 1e-10)
+  # gap_only absent from match_history falls back cleanly to gap-only delta
+  expect_equal(
+    adj_spmr[player_id == "gap_only", age_delta],
+    football_age_delta(as.numeric(as_of - as.Date("1988-05-01")) / 365.25,
+                       as.numeric((as_of - 365L) - as.Date("1988-05-01")) / 365.25),
+    tolerance = 1e-10
+  )
+  expect_equal(adj_spmr[player_id == "nodob", age_delta], 0, tolerance = 1e-12)
+  # Exact SPMR identity: spmr == ospmr + dspmr
+  expect_equal(adj_spmr$spmr, adj_spmr$ospmr + adj_spmr$dspmr, tolerance = 1e-12)
+})
+
+
+test_that("fit_career_rapm supports Unbiased EMA-Lag age curve and preserves panna == off + def", {
+  set.seed(202)
+  pids <- sprintf("p%02d", 1:22)
+  dates <- seq(as.Date("2022-09-01"), as.Date("2026-04-24"), by = "30 days")
+  splints_l <- vector("list", length(dates))
+  players_l <- vector("list", length(dates))
+  for (k in seq_along(dates)) {
+    mid <- sprintf("m_%02d", k)
+    sid <- paste0(mid, "_1")
+    perm <- sample(pids)
+    splints_l[[k]] <- data.frame(
+      splint_id = sid, match_id = mid, splint_num = 1L,
+      start_minute = 0, end_minute = 90, duration = 90, avg_min = 45,
+      npxg_home = 1.1 + stats::rnorm(1, 0, 0.15), npxg_away = 1.1 + stats::rnorm(1, 0, 0.15), gf_home = 1L, ga_home = 1L,
+      red_home = 0L, red_away = 0L, n_players_home = 11L, n_players_away = 11L,
+      league = "EPL", season_end_year = as.integer(format(dates[k], "%Y")),
+      stringsAsFactors = FALSE
+    )
+    players_l[[k]] <- data.frame(
+      splint_id = sid, match_id = mid,
+      player_id = perm, player_name = perm,
+      is_home = c(rep(TRUE, 11L), rep(FALSE, 11L)),
+      overlap_minutes = 90, share = 1, stringsAsFactors = FALSE
+    )
+  }
+  sd <- list(splints = do.call(rbind, splints_l), players = do.call(rbind, players_l))
+  md <- data.frame(match_id = sprintf("m_%02d", seq_along(dates)), match_date = dates,
+                   stringsAsFactors = FALSE)
+  off_p <- stats::setNames(rep(0, 22), pids)
+  def_p <- stats::setNames(rep(0, 22), pids)
+  dob <- data.frame(
+    player_id = c("p01", "p02", "p03"),
+    dob = as.Date(c("1988-05-01", "2006-05-01", NA)),
+    stringsAsFactors = FALSE
+  )
+  ref <- as.Date("2026-05-01")
+  r_base <- fit_career_rapm(sd, md, offense_prior = off_p, defense_prior = def_p,
+                            halflife_days = 365, reference_date = ref,
+                            fixed_lambda = 0.05, apply_age_curve = FALSE)$ratings
+  r_lag  <- fit_career_rapm(sd, md, offense_prior = off_p, defense_prior = def_p,
+                            halflife_days = 365, reference_date = ref,
+                            fixed_lambda = 0.05, dob = dob,
+                            apply_age_curve = TRUE, age_mode = "ema_lag")$ratings
+  r_gap  <- fit_career_rapm(sd, md, offense_prior = off_p, defense_prior = def_p,
+                            halflife_days = 365, reference_date = ref,
+                            fixed_lambda = 0.05, dob = dob,
+                            apply_age_curve = TRUE, age_mode = "gap")$ratings
+
+  # Active 38yo (p01) drops more under EMA-Lag than gap-only; active 20yo (p02) rises more
+  expect_lt(r_lag[player_id == "p01", panna] - r_base[player_id == "p01", panna], -0.008)
+  expect_lt(r_lag[player_id == "p01", panna], r_gap[player_id == "p01", panna])
+  expect_gt(r_lag[player_id == "p02", panna] - r_base[player_id == "p02", panna], 0.008)
+  expect_gt(r_lag[player_id == "p02", panna], r_gap[player_id == "p02", panna])
+  # Missing DOB (p03) untouched
+  expect_equal(r_lag[player_id == "p03", panna], r_base[player_id == "p03", panna], tolerance = 1e-12)
+  # Exact identity panna == panna_offense + panna_defense
+  expect_equal(r_lag$panna, r_lag$panna_offense + r_lag$panna_defense, tolerance = 1e-12)
+})
