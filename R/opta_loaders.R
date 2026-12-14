@@ -1061,17 +1061,23 @@ enrich_match_stats_with_xmetrics <- function(match_stats, verbose = TRUE,
     # A narrow SELECT hard-fails on a vintage missing any named column
     # (duckdb binder error), so fall back to the old full-width load there.
     want <- c("player_id", "match_id", names(xm_map))
+    u_mids <- unique(as.character(match_stats$match_id))
+    u_mids <- u_mids[!is.na(u_mids) & nzchar(u_mids)]
+    # Push match_id filter into DuckDB when enriching a slice (e.g. per-league in
+    # step 10b) so we don't materialize and string-paste all 3.5M rows 20 times.
+    push_mids <- if (length(u_mids) > 0L && length(u_mids) <= 50000L) u_mids else NULL
     xm <- tryCatch({
       x <- tryCatch(
         query_remote_opta_parquet("xmetrics_bymatch", opta_league = NULL,
-                                  season = NULL, columns = want),
+                                  season = NULL, columns = want,
+                                  match_ids = push_mids),
         error = function(e) {
           # Loud, not silent: if this fires every run (e.g. a renamed column
           # made the narrow select permanently fail), the OOM-safety
           # optimization has stopped working and logs must show it.
           cli::cli_warn("Narrow xMetrics select failed ({conditionMessage(e)}); falling back to the full-width load (memory-heavy legacy path).")
           query_remote_opta_parquet("xmetrics_bymatch", opta_league = NULL,
-                                    season = NULL)
+                                    season = NULL, match_ids = push_mids)
         })
       data.table::setDT(x)
       keep <- intersect(want, names(x))

@@ -91,6 +91,43 @@ if (use_rapm_cache) {
 # fast-path still applies to leagues it already covers.
 
 missing_leagues <- setdiff(leagues, cached_leagues)
+
+# Bulk consolidated-parquet fast-path: when opta_lineups.parquet + opta_fixtures.parquet
+# exist and the Opta loader functions have not been stubbed by a test harness, read all
+# requested competitions in ONE DuckDB connection instead of 1,000+ per-(league, season)
+# connections across sections 5, 5b, and 7. Any (league, season) absent from the
+# consolidated files still falls back to load_opta_*() for full parity with local
+# per-season parquets and accent-variant season labels.
+.base_opta_dir <- tryCatch(opta_data_dir(), error = function(e) NULL)
+.pq_lu <- if (!is.null(.base_opta_dir)) file.path(.base_opta_dir, "opta_lineups.parquet") else ""
+.pq_ev <- if (!is.null(.base_opta_dir)) file.path(.base_opta_dir, "opta_events.parquet") else ""
+.pq_fx <- if (!is.null(.base_opta_dir)) file.path(.base_opta_dir, "opta_fixtures.parquet") else ""
+.use_bulk_consolidated <- !is.null(.base_opta_dir) &&
+  file.exists(.pq_lu) && file.exists(.pq_fx) &&
+  identical(load_opta_lineups, panna::load_opta_lineups) &&
+  identical(load_opta_events, panna::load_opta_events) &&
+  identical(load_opta_fixtures, panna::load_opta_fixtures) &&
+  identical(list_opta_seasons, panna::list_opta_seasons)
+
+.bulk_fx_all <- NULL
+.bulk_fx_by_cs <- NULL
+if (.use_bulk_consolidated && length(leagues) > 0L) {
+  .all_opta_lgs <- unique(vapply(leagues, to_opta_league, character(1)))
+  .in_sql <- paste(sprintf("'%s'", gsub("'", "''", .all_opta_lgs, fixed = TRUE)), collapse = ", ")
+  .pq_fx_norm <- normalizePath(.pq_fx, winslash = "/", mustWork = TRUE)
+  .bulk_fx_all <- tryCatch(
+    panna:::.with_duckdb(function(conn) {
+      DBI::dbGetQuery(conn, sprintf(
+        "SELECT * FROM '%s' WHERE competition IN (%s)", .pq_fx_norm, .in_sql
+      ))
+    }),
+    error = function(e) NULL
+  )
+  if (!is.null(.bulk_fx_all) && nrow(.bulk_fx_all) > 0L) {
+    .bulk_fx_by_cs <- split(.bulk_fx_all, paste(.bulk_fx_all$competition, .bulk_fx_all$season, sep = "\r"))
+  }
+}
+
 if (length(missing_leagues) > 0) {
   message(sprintf("\n=== Loading %d league%s directly from Opta (not in RAPM cache): %s ===\n",
                   length(missing_leagues),
@@ -99,9 +136,100 @@ if (length(missing_leagues) > 0) {
 
   all_results <- list()
 
+  # Pre-load bulk lineups + events + local season map in one DuckDB connection
+  .bulk_lu_by_cs <- NULL
+  .bulk_ev_by_cs <- NULL
+  .bulk_local_seasons <- NULL
+  if (.use_bulk_consolidated) {
+    .miss_opta_lgs <- unique(vapply(missing_leagues, to_opta_league, character(1)))
+    .miss_in_sql <- paste(sprintf("'%s'", gsub("'", "''", .miss_opta_lgs, fixed = TRUE)), collapse = ", ")
+    .season_cond <- ""
+    if (!is.null(seasons) && length(seasons) > 0L) {
+      .s_in <- paste(sprintf("'%s'", gsub("'", "''", seasons, fixed = TRUE)), collapse = ", ")
+      .season_cond <- paste0(.season_cond, sprintf(" AND season IN (%s)", .s_in))
+    }
+    if (!is.null(min_season) && nzchar(min_season)) {
+      .season_cond <- paste0(.season_cond, sprintf(" AND season >= '%s'", gsub("'", "''", min_season, fixed = TRUE)))
+    }
+    .pq_lu_norm <- normalizePath(.pq_lu, winslash = "/", mustWork = TRUE)
+    .pq_ev_norm <- if (file.exists(.pq_ev)) normalizePath(.pq_ev, winslash = "/", mustWork = TRUE) else NULL
+    .pq_ps <- file.path(.base_opta_dir, "opta_player_stats.parquet")
+    .pq_ps_norm <- if (file.exists(.pq_ps)) normalizePath(.pq_ps, winslash = "/", mustWork = TRUE) else NULL
+
+    .bulk_loaded <- tryCatch(
+      panna:::.with_duckdb(function(conn) {
+        # Match list_opta_seasons(source="local") union across all 4 consolidated tables
+        .s_parts <- list()
+        for (.p_tbl in c(.pq_lu_norm, normalizePath(.pq_fx, winslash = "/", mustWork = TRUE),
+                         .pq_ps_norm, .pq_ev_norm)) {
+          if (!is.null(.p_tbl)) {
+            .s_parts[[length(.s_parts) + 1L]] <- tryCatch(
+              DBI::dbGetQuery(conn, sprintf(
+                "SELECT DISTINCT competition, season FROM '%s' WHERE competition IN (%s) AND season IS NOT NULL",
+                .p_tbl, .miss_in_sql
+              )),
+              error = function(e) NULL
+            )
+          }
+        }
+        .s_df <- data.table::rbindlist(Filter(Negate(is.null), .s_parts), use.names = TRUE)
+        .lu_df <- DBI::dbGetQuery(conn, sprintf(
+          paste0("SELECT competition, season, match_id, team_id, team_name, team_position, match_date ",
+                 "FROM '%s' WHERE is_starter = TRUE AND competition IN (%s)%s"),
+          .pq_lu_norm, .miss_in_sql, .season_cond
+        ))
+        .ev_df <- if (!is.null(.pq_ev_norm)) {
+          DBI::dbGetQuery(conn, sprintf(
+            paste0("SELECT competition, season, match_id, event_type, team_id ",
+                   "FROM '%s' WHERE competition IN (%s)%s"),
+            .pq_ev_norm, .miss_in_sql, .season_cond
+          ))
+        } else {
+          data.frame(competition = character(0), season = character(0),
+                     match_id = character(0), event_type = character(0),
+                     team_id = character(0), stringsAsFactors = FALSE)
+        }
+        list(seasons = .s_df, lu = .lu_df, ev = .ev_df)
+      }),
+      error = function(e) NULL
+    )
+    if (!is.null(.bulk_loaded)) {
+      if (nrow(.bulk_loaded$lu) > 0L) {
+        .lu_dt <- data.table::as.data.table(.bulk_loaded$lu)
+        .bulk_lu_by_cs <- split(.lu_dt, paste(.lu_dt$competition, .lu_dt$season, sep = "\r"))
+      } else {
+        .bulk_lu_by_cs <- list()
+      }
+      if (nrow(.bulk_loaded$ev) > 0L) {
+        .ev_dt <- data.table::as.data.table(.bulk_loaded$ev)
+        .bulk_ev_by_cs <- split(.ev_dt, paste(.ev_dt$competition, .ev_dt$season, sep = "\r"))
+      } else {
+        .bulk_ev_by_cs <- list()
+      }
+      .bulk_local_seasons <- .bulk_loaded$seasons
+      rm(.bulk_loaded)
+    }
+  }
+
   for (league in missing_leagues) {
     opta_league <- to_opta_league(league)
-    available_seasons <- tryCatch(list_opta_seasons(league, source = "local"), error = function(e) character(0))
+    if (!is.null(.bulk_local_seasons)) {
+      .s_vec <- unique(as.character(.bulk_local_seasons$season[.bulk_local_seasons$competition == opta_league]))
+      for (.sub in c("player_stats", "lineups", "fixtures", "events")) {
+        .ldir <- file.path(.base_opta_dir, .sub, opta_league)
+        if (dir.exists(.ldir)) {
+          .fls <- list.files(.ldir, pattern = "\\.parquet$", full.names = FALSE)
+          if (length(.fls) > 0L) .s_vec <- union(.s_vec, tools::file_path_sans_ext(.fls))
+        }
+      }
+      available_seasons <- if (length(.s_vec) > 0L) {
+        sort(panna:::.drop_accent_duplicate_seasons(.s_vec), decreasing = TRUE)
+      } else {
+        tryCatch(list_opta_seasons(league, source = "local"), error = function(e) character(0))
+      }
+    } else {
+      available_seasons <- tryCatch(list_opta_seasons(league, source = "local"), error = function(e) character(0))
+    }
     if (length(available_seasons) == 0) next
 
     if (!is.null(seasons)) available_seasons <- intersect(available_seasons, seasons)
@@ -110,6 +238,92 @@ if (length(missing_leagues) > 0) {
     for (season in available_seasons) {
       label <- paste(league, season)
       tryCatch({
+        cs_key <- paste(opta_league, season, sep = "\r")
+        if (!is.null(.bulk_lu_by_cs) && !is.null(.bulk_lu_by_cs[[cs_key]])) {
+          lu_dt <- .bulk_lu_by_cs[[cs_key]]
+          ev_dt <- .bulk_ev_by_cs[[cs_key]]
+          if (is.null(ev_dt)) {
+            # Check if a per-season events file exists; otherwise empty fallback (panna#166)
+            .ev_ps_file <- file.path(.base_opta_dir, "events", opta_league, paste0(season, ".parquet"))
+            if (file.exists(.ev_ps_file)) {
+              ev_dt <- data.table::as.data.table(load_opta_events(league, season = season, source = "local"))
+            } else {
+              ev_dt <- data.table::data.table(match_id = character(0), event_type = character(0),
+                                              team_id = character(0))
+            }
+          }
+          fx_slice <- if (!is.null(.bulk_fx_by_cs)) .bulk_fx_by_cs[[cs_key]] else NULL
+          if (is.null(fx_slice)) {
+            fx_slice <- tryCatch(load_opta_fixtures(league, season = season, source = "local"),
+                                 error = function(e) {
+                                   if (inherits(e, "vb_error_absent")) NULL else stop(e)
+                                 })
+          }
+
+          # Fast data.table equivalent of the dplyr match_info + score join below
+          lu_dt <- data.table::copy(lu_dt)
+          lu_dt[, .tp_low := tolower(team_position)]
+          match_info <- lu_dt[, {
+            hi <- match("home", .tp_low)
+            ai <- match("away", .tp_low)
+            .(
+              home_team    = team_name[hi],
+              away_team    = team_name[ai],
+              match_date   = match_date[1L],
+              home_team_id = team_id[hi],
+              away_team_id = team_id[ai]
+            )
+          }, by = match_id]
+
+          if (!is.null(fx_slice) && nrow(fx_slice) > 0L) {
+            fx_sc <- data.table::data.table(
+              match_id = fx_slice$match_id,
+              home_goals_fx = suppressWarnings(as.integer(fx_slice$home_score)),
+              away_goals_fx = suppressWarnings(as.integer(fx_slice$away_score))
+            )
+            match_info <- merge(match_info, fx_sc, by = "match_id", all.x = TRUE, sort = FALSE)
+          } else {
+            match_info[, `:=`(home_goals_fx = NA_integer_, away_goals_fx = NA_integer_)]
+          }
+
+          events_scraped_mids <- unique(ev_dt$match_id)
+          gc_dt <- ev_dt[event_type == "goal", .(goals = .N), by = .(match_id, team_id)]
+          match_info[gc_dt, home_goals_ev := i.goals, on = .(match_id, home_team_id = team_id)]
+          match_info[gc_dt, away_goals_ev := i.goals, on = .(match_id, away_team_id = team_id)]
+          in_ev <- match_info$match_id %chin% events_scraped_mids
+          match_info[in_ev & is.na(home_goals_ev), home_goals_ev := 0L]
+          match_info[in_ev & is.na(away_goals_ev), away_goals_ev := 0L]
+
+          match_info[, `:=`(
+            home_goals = data.table::fcoalesce(home_goals_fx, home_goals_ev),
+            away_goals = data.table::fcoalesce(away_goals_fx, away_goals_ev),
+            score_source = data.table::fcase(
+              !is.na(home_goals_fx) & !is.na(away_goals_fx), "fixtures",
+              !is.na(home_goals_ev) & !is.na(away_goals_ev), "events",
+              default = NA_character_
+            ),
+            league = league,
+            season = season
+          )]
+
+          both_m <- !is.na(match_info$home_goals_fx) & !is.na(match_info$home_goals_ev) &
+            !is.na(match_info$away_goals_fx) & !is.na(match_info$away_goals_ev)
+          n_mis <- sum(both_m & (match_info$home_goals_fx != match_info$home_goals_ev |
+                                 match_info$away_goals_fx != match_info$away_goals_ev))
+          if (n_mis > 0L) {
+            message(sprintf("  %s %s: %d/%d matches where events-derived scores disagree with fixtures (using fixtures; own goals the likely cause)",
+                            league, season, n_mis, sum(both_m)))
+          }
+          n_no <- sum(is.na(match_info$score_source))
+          if (n_no > 0L) {
+            message(sprintf("  WARNING: %s %s: dropping %d matches with no fixture score AND no events (scraper gap)",
+                            league, season, n_no))
+            match_info <- match_info[!is.na(score_source)]
+          }
+          match_info[, c("home_goals_fx", "away_goals_fx", "home_goals_ev", "away_goals_ev") := NULL]
+          all_results[[label]] <- as.data.frame(match_info)
+        } else {
+
         lineups <- load_opta_lineups(league, season = season, source = "local")
         # events is a FALLBACK (see "PRIMARY SOURCE" comment below) -- a
         # missing events table (vb_error_absent) must not discard a season
@@ -251,12 +465,14 @@ if (length(missing_leagues) > 0) {
                            "home_goals_ev", "away_goals_ev")))
 
         all_results[[label]] <- match_results
+        }
       }, error = function(e) {
         message(sprintf("  ERROR %s: %s", label, e$message))
       })
     }
   }
 
+  rm(.bulk_lu_by_cs, .bulk_ev_by_cs, .bulk_local_seasons)
   direct_results <- bind_rows(all_results)
   message(sprintf("  Loaded %d matches from Opta direct (across %d leagues)",
                   nrow(direct_results), length(unique(direct_results$league))))
@@ -316,14 +532,19 @@ n_corrected <- 0L  # disagreements between prior value and fixtures
 for (i in seq_len(nrow(lg_seasons))) {
   lg <- lg_seasons$league[i]
   sn <- lg_seasons$season[i]
-  fx <- tryCatch(
-    load_opta_fixtures(lg, season = sn, source = "local"),
-    error = function(e) {
-      message(sprintf("  ERROR loading fixtures for %s %s: %s (skipping override; matches will keep prior-path goals)",
-                      lg, sn, conditionMessage(e)))
-      NULL
-    }
-  )
+  cs_key <- paste(to_opta_league(lg), sn, sep = "\r")
+  fx <- if (!is.null(.bulk_fx_by_cs) && !is.null(.bulk_fx_by_cs[[cs_key]])) {
+    .bulk_fx_by_cs[[cs_key]]
+  } else {
+    tryCatch(
+      load_opta_fixtures(lg, season = sn, source = "local"),
+      error = function(e) {
+        message(sprintf("  ERROR loading fixtures for %s %s: %s (skipping override; matches will keep prior-path goals)",
+                        lg, sn, conditionMessage(e)))
+        NULL
+      }
+    )
+  }
   if (is.null(fx) || nrow(fx) == 0) next
 
   fx_clean <- fx %>%
@@ -515,7 +736,9 @@ if (n_before_backfill > 0L && requireNamespace("arrow", quietly = TRUE)) {
                   by = .(match_id, side = tolower(team_position))]
   lu_home <- lu_dt[side == "home", .(match_id, home_tid = team_id)]
   lu_away <- lu_dt[side == "away", .(match_id, away_tid = team_id)]
-  rm(lu_all, lu_dt); invisible(gc(verbose = FALSE))
+  rm(lu_all, lu_dt)
+  tryCatch(arrow::default_memory_pool()$ReleaseUnused(), error = function(e) NULL)
+  invisible(gc(verbose = FALSE))
 
   rdt <- data.table::as.data.table(results)
   rdt <- merge(rdt, lu_home, by = "match_id", all.x = TRUE)
@@ -560,6 +783,7 @@ if (file.exists(xmb_path) && requireNamespace("arrow", quietly = TRUE)) {
   message(sprintf("  Match xG source: opta_xmetrics_bymatch.parquet (%s player-matches, %s team-matches)",
                   format(nrow(xmb), big.mark = ","), format(nrow(mxg), big.mark = ",")))
   rm(xmb)
+  tryCatch(arrow::default_memory_pool()$ReleaseUnused(), error = function(e) NULL)
 } else if (file.exists(mxg_path) && requireNamespace("arrow", quietly = TRUE)) {
   warning("opta_xmetrics_bymatch.parquet missing; falling back to the stale hand-built ",
           "opta_match_xg.parquet (no matches after 2026-05-17).", call. = FALSE, immediate. = TRUE)
@@ -635,9 +859,16 @@ for (league in leagues) {
     # Left out, it never got a prediction row and the blog filled it from team
     # strength. Past-dated + unscored ones are dropped by §7b like any other
     # stuck status.
-    fixtures <- load_opta_fixtures(league, season = current_season,
-                                   status = c("Fixture", "Postponed", "Suspended", "Awarded", "Playing", "Played"),
-                                   source = "local")
+    cs_key <- paste(to_opta_league(league), current_season, sep = "\r")
+    want_status <- c("Fixture", "Postponed", "Suspended", "Awarded", "Playing", "Played")
+    if (!is.null(.bulk_fx_by_cs) && !is.null(.bulk_fx_by_cs[[cs_key]])) {
+      fixtures <- .bulk_fx_by_cs[[cs_key]]
+      fixtures <- fixtures[fixtures$match_status %in% want_status, , drop = FALSE]
+    } else {
+      fixtures <- load_opta_fixtures(league, season = current_season,
+                                     status = want_status,
+                                     source = "local")
+    }
     if (!is.null(fixtures) && nrow(fixtures) > 0) {
       fixtures$league <- league
       fixtures$season_end_year <- extract_season_end_year(current_season)

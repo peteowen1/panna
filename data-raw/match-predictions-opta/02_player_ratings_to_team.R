@@ -136,20 +136,7 @@ if (is.data.frame(seasonal_data)) {
     stop("arrow package not available — required to read opta_epr_weekly.parquet",
          call. = FALSE)
   }
-  epr_dt <- data.table::as.data.table(arrow::read_parquet(
-    epr_path, col_select = c("player_id", "snapshot_date", "epr", "epr_offensive", "epr_defensive")
-  ))
-  epr_dt[, snapshot_date := as.Date(snapshot_date)]
-  epr_dt[, snapshot_season_end_year := data.table::fifelse(
-    data.table::month(snapshot_date) >= 7L,
-    data.table::year(snapshot_date) + 1L,
-    data.table::year(snapshot_date)
-  )]
-  # Latest snapshot per (player_id, season)
-  data.table::setorder(epr_dt, player_id, snapshot_season_end_year, -snapshot_date)
-  epr_seasonal <- epr_dt[, .SD[1L],
-                          by = .(player_id, season_end_year = snapshot_season_end_year),
-                          .SDcols = c("epr", "epr_offensive", "epr_defensive")]
+  epr_seasonal <- .load_seasonal_epr(epr_path)
   epr_w <- NULL
   ratings <- merge(ratings, as.data.frame(epr_seasonal),
                     by = c("player_id", "season_end_year"), all.x = TRUE)
@@ -469,39 +456,7 @@ if (nrow(upcoming) > 0) {
          call. = FALSE)
   }
   message(sprintf("  Supplementing fixture lineups from %s", opta_lineups_path))
-  opta_all <- as.data.frame(arrow::read_parquet(opta_lineups_path))
-  opta_all$match_date <- as.Date(sub("Z$", "", opta_all$match_date))
-  # Same is_starter filter; harmonise columns to match RAPM cache schema
-  opta_all <- opta_all[opta_all$is_starter == TRUE & !is.na(opta_all$team_id), ]
-  # Normalize RAPM-cache match_date to Date (cache stores as character)
-  lineups$match_date <- as.Date(sub("Z$", "", as.character(lineups$match_date)))
-  # Combine: prefer opta_all (broader coverage), fall back to RAPM cache rows.
-  # The two sources overlap on every domestic match, so a player row present
-  # in both must be kept ONCE (opta_all's copy, as it is bound first).
-  # Without this, each team's latest XI was stacked twice and every upcoming
-  # fixture's sum_* features were doubled (codebase review R002).
-  common_cols <- intersect(names(opta_all), names(lineups))
-  combined_lu <- dplyr::bind_rows(
-    opta_all[, common_cols, drop = FALSE],
-    lineups[lineups$is_starter == TRUE, common_cols, drop = FALSE]
-  )
-  rm(opta_all); gc(verbose = FALSE)
-  combined_lu$match_id <- as.character(combined_lu$match_id)
-  combined_lu <- combined_lu[!duplicated(combined_lu[, c("match_id", "team_id", "player_id")]), ]
-  # Some cup / lower-tier feeds flag a used substitute as a starter
-  # (position "Substitute", sub_on_minute 81): not part of the XI.
-  if ("sub_on_minute" %in% names(combined_lu)) {
-    combined_lu <- combined_lu[is.na(combined_lu$sub_on_minute) | combined_lu$sub_on_minute <= 0, ]
-  }
-  # One match per team: two different match_ids on the team's latest date
-  # (a fixture listed under two competitions) would also stack two XIs.
-  latest_lineups <- combined_lu %>%
-    filter(!is.na(team_id)) %>%
-    group_by(team_id) %>%
-    filter(match_date == max(match_date)) %>%
-    filter(match_id == max(match_id)) %>%
-    ungroup()
-  rm(combined_lu)
+  latest_lineups <- .build_latest_team_lineups(opta_lineups_path, lineups)
   xi_size <- table(latest_lineups$team_id)
   n_over <- sum(xi_size > 11L)
   if (n_over > 0L) {
@@ -985,11 +940,9 @@ if (nrow(upcoming) > 0) {
                   "column. Investigate step 02's fixture-ratings construction.",
                   call. = FALSE, immediate. = TRUE)
         } else {
-          epr_w <- as.data.frame(arrow::read_parquet(epr_path))
-          epr_w$snapshot_date <- as.Date(epr_w$snapshot_date)
-          latest <- max(epr_w$snapshot_date)
-          live_epr <- epr_w[epr_w$snapshot_date == latest,
-                              c("player_id", "epr", "epr_offensive", "epr_defensive")]
+          live_epr_res <- .load_latest_epr_snapshot(epr_path)
+          latest <- live_epr_res$latest
+          live_epr <- live_epr_res$data
           fixture_ratings <- fixture_ratings %>%
             left_join(live_epr, by = "player_id",
                       relationship = "many-to-one")

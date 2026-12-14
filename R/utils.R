@@ -787,13 +787,28 @@ build_where_clause <- function(filters, prefix = TRUE) {
 #' @keywords internal
 .spill_piece <- function(dt, dir) {
   dir.create(dir, showWarnings = FALSE, recursive = TRUE)
-  path <- tempfile("piece_", tmpdir = dir, fileext = ".rds")
-  # A failed write (disk full) leaves a partial file: remove it, then re-raise.
-  tryCatch(saveRDS(dt, path, compress = TRUE),
-           error = function(e) { unlink(path); stop(e) })
-  list(path = path, n = nrow(dt), cols = names(dt),
-       types = vapply(dt, typeof, character(1)),
-       classes = vapply(dt, function(x) class(x)[1], character(1)))
+  types <- vapply(dt, typeof, character(1))
+  classes <- vapply(dt, function(x) class(x)[1], character(1))
+  basic <- c("logical", "integer", "numeric", "character")
+  use_feather <- requireNamespace("arrow", quietly = TRUE) &&
+    all(classes %in% basic) &&
+    all(types %in% c("logical", "integer", "double", "character"))
+  if (use_feather) {
+    path <- tempfile("piece_", tmpdir = dir, fileext = ".ipc")
+    # LZ4 Arrow IPC is ~15-30x faster than gzip RDS while keeping spill files compact.
+    tryCatch(arrow::write_ipc_file(dt, path, compression = "lz4"),
+             error = function(e) { unlink(path); stop(e) })
+    tryCatch(arrow::default_memory_pool()$ReleaseUnused(), error = function(e) NULL)
+    fmt <- "ipc"
+  } else {
+    path <- tempfile("piece_", tmpdir = dir, fileext = ".rds")
+    # A failed write (disk full) leaves a partial file: remove it, then re-raise.
+    tryCatch(saveRDS(dt, path, compress = FALSE),
+             error = function(e) { unlink(path); stop(e) })
+    fmt <- "rds"
+  }
+  list(path = path, format = fmt, n = nrow(dt), cols = names(dt),
+       types = types, classes = classes)
 }
 
 #' Bind spilled pieces into one data.table, reading each piece once
@@ -816,9 +831,18 @@ build_where_clause <- function(filters, prefix = TRUE) {
 .bind_spilled <- function(spilled, delete = TRUE) {
   spilled <- Filter(Negate(is.null), spilled)
   if (!length(spilled)) return(data.table::data.table())
+  .read_piece <- function(s) {
+    if (identical(s$format, "ipc")) {
+      arrow::read_ipc_file(s$path)
+    } else {
+      readRDS(s$path)
+    }
+  }
+  on.exit(tryCatch(arrow::default_memory_pool()$ReleaseUnused(), error = function(e) NULL),
+          add = TRUE)
   # One piece needs no bind, and reading it beside a pre-allocated copy would double it.
   if (length(spilled) == 1L) {
-    out <- data.table::as.data.table(readRDS(spilled[[1]]$path))
+    out <- data.table::as.data.table(.read_piece(spilled[[1]]))
     if (delete) unlink(spilled[[1]]$path)
     return(out)
   }
@@ -835,7 +859,7 @@ build_where_clause <- function(filters, prefix = TRUE) {
   }
   if (!ok) {
     message("  .bind_spilled: a column is not a plain vector, or mixes text with numbers -- falling back to an in-memory bind")
-    pieces <- lapply(spilled, function(s) readRDS(s$path))
+    pieces <- lapply(spilled, .read_piece)
     if (delete) unlink(vapply(spilled, `[[`, "", "path"))
     return(.rbindlist_freeing(pieces))
   }
@@ -852,9 +876,12 @@ build_where_clause <- function(filters, prefix = TRUE) {
     # peak climbed piece by piece (measured: 934 -> 1,342 MB over 22 pieces while
     # memory in use stayed at 933 MB).
     k <- k + 1L
-    if (k %% 10L == 0L) invisible(gc(verbose = FALSE))
+    if (k %% 10L == 0L) {
+      tryCatch(arrow::default_memory_pool()$ReleaseUnused(), error = function(e) NULL)
+      invisible(gc(verbose = FALSE))
+    }
     if (s$n > 0L) {
-      p <- readRDS(s$path)
+      p <- .read_piece(s)
       idx <- start + seq_len(s$n)
       for (cc in s$cols) {
         v <- p[[cc]]

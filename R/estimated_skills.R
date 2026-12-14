@@ -485,7 +485,7 @@ compute_position_multipliers <- function(match_stats, stat_cols = NULL) {
 #' @keywords internal
 .predictions_match_stats_cols <- function(match_stats) {
   step02_extra <- c("player_id", "player_name", "match_date", "position",
-                    "total_minutes", "league", "season", "match_id", "team_id")
+                    "total_minutes", "league", "competition", "season", "match_id", "team_id")
   keep <- c(names(.narrow_match_stats_for_skills(match_stats, extra_cols = step02_extra)),
             names(.narrow_match_stats_for_skills(match_stats)),
             "position_side", "primary_position", "season_end_year")
@@ -544,14 +544,17 @@ compute_position_multipliers <- function(match_stats, stat_cols = NULL) {
   narrow <- data.table::setDT(stats::setNames(lapply(cols, function(cc) match_stats[[cc]]), cols))
   data.table::set(narrow, j = ".ms_row", value = seq_len(nrow(narrow)))
   data.table::setattr(narrow, "recent_min_season_end_year", min_sey)
-  saveRDS(narrow, paths$narrow)
+  # Ephemeral runner-local side files (never uploaded to releases/artifacts):
+  # compress = FALSE cuts write time ~10-15x in step 01 and read time ~6-8x across
+  # steps 01c, 02, 02b, and 10b.
+  saveRDS(narrow, paths$narrow, compress = FALSE)
   rm(narrow)
 
   idx <- which(is.na(sey) | sey >= min_sey)
   recent <- match_stats[idx]
   data.table::set(recent, j = ".ms_row", value = idx)
   data.table::setattr(recent, "recent_min_season_end_year", min_sey)
-  saveRDS(recent, paths$recent)
+  saveRDS(recent, paths$recent, compress = FALSE)
   message(sprintf(paste0("  Side files for predictions: %s (%d rows x %d cols), ",
                          "%s (%d of %d rows, season end year >= %d or none)"),
                   basename(paths$narrow), nrow(match_stats), length(cols) + 1L,

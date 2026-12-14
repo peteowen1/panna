@@ -19,10 +19,26 @@ in_path  <- file.path(cache_dir, "01_match_stats.rds")
 # Write where every reader looks (.keeper_style_path(), option panna.keeper_style_path).
 out_path <- .keeper_style_path()
 
-ms <- readRDS(in_path)
+# Prefer the fresh uncompressed narrow sidecar when present (written right before
+# 01c in predictions-pipeline.yml): carries all keeper-style + position + league
+# columns at ~1/3 the width and ~10x faster read than decompressing full 01_match_stats.rds.
+narrow_path <- .predictions_match_stats_sidecar(in_path, "narrow")
+ms <- NULL
+if (!is.null(narrow_path)) {
+  cand <- readRDS(narrow_path)
+  if (all(c(.keeper_style_stats(), "player_id", "team_id", "total_minutes", "match_date") %in% names(cand)) &&
+      any(c("league", "competition") %in% names(cand))) {
+    ms <- cand
+    cat(sprintf("Loaded %s (fresh narrow sidecar)\n", basename(narrow_path)))
+  }
+  rm(cand)
+}
+if (is.null(ms)) ms <- readRDS(in_path)
 ms <- if (data.table::is.data.table(ms)) ms else data.table::as.data.table(ms)
+md_u <- unique(ms$match_date)
+md_u_d <- as.Date(md_u)
 cat(sprintf("01_match_stats: %s rows x %d cols, %s to %s\n", format(nrow(ms), big.mark = ","), ncol(ms),
-            format(min(as.Date(ms$match_date), na.rm = TRUE)), format(max(as.Date(ms$match_date), na.rm = TRUE))))
+            format(min(md_u_d, na.rm = TRUE)), format(max(md_u_d, na.rm = TRUE))))
 stats <- intersect(.keeper_style_stats(), names(ms))
 miss <- setdiff(.keeper_style_stats(), stats)
 if (length(miss)) stop(sprintf("01_match_stats lacks keeper style stats: %s", paste(miss, collapse = ", ")))
@@ -35,7 +51,13 @@ cat(sprintf("\nKeeper style: %d stats x %d seasons, %s club rows, %s keeper rows
             format(nrow(kf), big.mark = ","), as.numeric(difftime(Sys.time(), t0, units = "mins"))))
 print(ks[, .(clubs = .N, sd_club_style = round(sd(club_style), 2)), by = stat])
 # Coverage: what share of keeper rows in the latest season get a club style?
-yr <- if ("season_end_year" %in% names(ms)) as.integer(ms$season_end_year) else as.integer(extract_season_end_year(ms$season))
+yr <- if ("season_end_year" %in% names(ms)) {
+  as.integer(ms$season_end_year)
+} else {
+  s_chr <- as.character(ms$season)
+  u_s <- unique(s_chr)
+  as.integer(extract_season_end_year(u_s))[match(s_chr, u_s)]
+}
 gk <- .detect_gk_rows(ms)
 latest <- max(yr[gk], na.rm = TRUE)
 cov <- mean(paste(ms$team_id, yr)[gk & yr == latest] %in% paste(ks$team_id, ks$season_end_year))
@@ -54,7 +76,8 @@ kst_path <- file.path(dirname(out_path), "keeper-style.parquet")
 # Sorted by team_id in ~20 row groups (like game-logs, pannadata#225): the site
 # reads two clubs per match page and skips row groups by team_id min/max.
 data.table::setorder(kst, team_id, season_end_year, stat, after_date)
-arrow::write_parquet(kst, kst_path, chunk_size = max(1000L, ceiling(nrow(kst) / 20)))
+arrow::write_parquet(kst, kst_path, compression = "snappy",
+                     chunk_size = max(1000L, ceiling(nrow(kst) / 20)))
 data.table::fwrite(kst, sub("\\.parquet$", ".csv", kst_path))
 cat(sprintf("Keeper style table: %s rows, seasons %s, %d club-seasons, latest after_date %s -> %s (+ .csv)\n",
             format(nrow(kst), big.mark = ","), paste(sort(unique(kst$season_end_year)), collapse = "/"),

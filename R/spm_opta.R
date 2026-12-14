@@ -374,21 +374,32 @@
 #' @return df with NAs/Inf replaced
 #' @keywords internal
 .clean_numeric_na <- function(df, check_inf = TRUE) {
-  numeric_cols <- vapply(df, is.numeric, logical(1))
-  if (!any(numeric_cols)) return(df)
+  num_idx <- which(vapply(df, is.numeric, logical(1)))
+  if (!length(num_idx)) return(df)
 
-  na_counts <- vapply(df[numeric_cols], function(x) {
-    sum(is.na(x) | (check_inf & is.infinite(x)))
-  }, integer(1))
+  na_counts <- integer(length(num_idx))
+  names(na_counts) <- names(df)[num_idx]
+  for (k in seq_along(num_idx)) {
+    j <- num_idx[k]
+    x <- df[[j]]
+    if (check_inf) {
+      bad <- !is.finite(x)
+      if (any(bad)) {
+        na_counts[k] <- sum(bad)
+        x[bad] <- 0
+        df[[j]] <- x
+      }
+    } else if (anyNA(x)) {
+      bad <- is.na(x)
+      na_counts[k] <- sum(bad)
+      x[bad] <- 0
+      df[[j]] <- x
+    }
+  }
   n_replaced <- sum(na_counts)
 
   if (n_replaced > 0) {
-    df[numeric_cols] <- lapply(df[numeric_cols], function(x) {
-      bad <- is.na(x) | (check_inf & is.infinite(x))
-      x[bad] <- 0
-      x
-    })
-    total_cells <- sum(numeric_cols) * nrow(df)
+    total_cells <- length(num_idx) * nrow(df)
     pct <- round(n_replaced / total_cells * 100, 1)
     top_cols <- head(names(sort(na_counts[na_counts > 0], decreasing = TRUE)), 5)
     msg <- sprintf("Replaced %d NA%s values with 0 (%.1f%%, top: %s)",
@@ -444,7 +455,11 @@ compute_match_level_opta_stats <- function(opta_stats, min_minutes = 10) {
   progress_msg(sprintf("Computing match-level stats for %d player-match rows...",
                         nrow(opta_stats)))
 
-  dt <- data.table::copy(data.table::as.data.table(opta_stats))
+  dt <- if (data.table::is.data.table(opta_stats)) {
+    data.table::copy(opta_stats)
+  } else {
+    data.table::as.data.table(opta_stats)
+  }
 
   .ensure_player_id(dt, "compute_match_level_opta_stats")
   .rename_opta_columns(dt)
@@ -476,8 +491,8 @@ compute_match_level_opta_stats <- function(opta_stats, min_minutes = 10) {
     data.table::setnames(opponent_lookup, c("team_name", "i.team_name"),
                          c("opponent_team", "team_name"))
     # Some matches may have > 2 teams (shouldn't happen); take first
-    opponent_lookup <- opponent_lookup[, .SD[1], by = .(match_id, team_name)]
-    dt <- opponent_lookup[, .(match_id, team_name, opponent_team)][dt, on = .(match_id, team_name)]
+    opponent_lookup <- unique(opponent_lookup, by = c("match_id", "team_name"))
+    dt[opponent_lookup, opponent_team := i.opponent_team, on = .(match_id, team_name)]
   }
 
   # Add competition/league if available
@@ -485,8 +500,8 @@ compute_match_level_opta_stats <- function(opta_stats, min_minutes = 10) {
     data.table::setnames(dt, "league", "competition", skip_absent = TRUE)
   }
 
-  # Convert to data.frame for the helper functions (they use $ and [[ ]])
-  df <- data.table::setDF(data.table::copy(dt))
+  # Convert to data.frame in place (dt is already a private copy)
+  df <- data.table::setDF(dt)
 
   # Compute per-90 rates
   df <- .calculate_opta_per90(df)
@@ -497,7 +512,7 @@ compute_match_level_opta_stats <- function(opta_stats, min_minutes = 10) {
   # Replace NAs/Inf with 0 in numeric columns (required for glmnet)
   df <- .clean_numeric_na(df, check_inf = TRUE)
 
-  result <- data.table::as.data.table(df)
+  result <- data.table::setDT(df)
 
   progress_msg(sprintf("Computed match-level stats: %d rows, %d features",
                         nrow(result), ncol(result)))
