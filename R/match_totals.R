@@ -551,3 +551,216 @@ apply_kickoff_weather_ou25_df <- function(df, prob_col = "prob_over25") {
     venue = pick_col(c("venue", "venue_name"), default = NULL)
   )
 }
+
+#' Fetch Live Open-Meteo Kickoff-Hour Weather Forecasts for Upcoming Fixtures
+#'
+#' Joins stadium coordinates (`venue_name`, `venue_latitude`, `venue_longitude`,
+#' `local_date`, `local_time`) from `opta_fixtures.parquet` onto upcoming
+#' fixtures within Open-Meteo's forecast horizon, queries the Open-Meteo hourly
+#' Forecast API (`timezone = "auto"`) in deduplicated location batches, and
+#' extracts exact 2-hour match-window `[kickoff_h, kickoff_h + 1]` and pre-3h
+#' `[kickoff_h - 3, kickoff_h - 1]` weather features (`wind_kmh`, `rain_mm`,
+#' `rain_pre3h_mm`, `temp_c`) matching the Euro-10 O/U 2.5 kickoff calibrator.
+#'
+#' Played matches and out-of-horizon fixtures remain `NA` so historical rows are
+#' never altered and out-of-horizon fixtures fall back cleanly to baseline
+#' Dixon-Coles `prob_over25`.
+#'
+#' @param fixtures Data frame with `match_id`, `match_date`, and optional `split`.
+#' @param opta_fixtures_path Path to `opta_fixtures.parquet` (default:
+#'   `file.path(opta_data_dir(), "opta_fixtures.parquet")`).
+#' @param forecast_days Integer Open-Meteo forecast horizon in days (default `16L`,
+#'   clamped to `1..16`).
+#' @param batch_size Integer number of unique stadium coordinates per batch HTTP
+#'   request (default `25L`).
+#' @param timeout_sec Numeric HTTP timeout in seconds per batch (default `20`).
+#' @return A copy of `fixtures` with `venue_name`, `wind_kmh`, `rain_mm`,
+#'   `rain_pre3h_mm`, and `temp_c` populated for upcoming fixtures with live
+#'   Open-Meteo forecasts (plus attribute `"kickoff_weather_meta"`).
+#' @keywords internal
+fetch_kickoff_weather_for_fixtures <- function(fixtures,
+                                               opta_fixtures_path = NULL,
+                                               forecast_days = 16L,
+                                               batch_size = 25L,
+                                               timeout_sec = 20) {
+  out <- fixtures
+  n <- nrow(out)
+  if (n == 0L || !"match_id" %in% names(out)) return(out)
+
+  ensure_num_col <- function(col) {
+    if (!col %in% names(out)) out[[col]] <<- rep(NA_real_, n)
+  }
+  ensure_num_col("wind_kmh")
+  ensure_num_col("rain_mm")
+  ensure_num_col("rain_pre3h_mm")
+  ensure_num_col("temp_c")
+  if (!"venue_name" %in% names(out)) out$venue_name <- rep(NA_character_, n)
+
+  if (is.null(opta_fixtures_path) || !nzchar(opta_fixtures_path)) {
+    opta_fixtures_path <- file.path(opta_data_dir(), "opta_fixtures.parquet")
+  }
+  if (!file.exists(opta_fixtures_path) || !requireNamespace("arrow", quietly = TRUE) ||
+      !requireNamespace("httr2", quietly = TRUE) || !requireNamespace("jsonlite", quietly = TRUE)) {
+    attr(out, "kickoff_weather_meta") <- list(n_in_window = 0L, n_geocoded = 0L, n_fetched = 0L, n_locations = 0L)
+    return(out)
+  }
+
+  # Restrict strictly to upcoming fixtures within the Open-Meteo forecast horizon
+  is_up <- if ("split" %in% names(out)) out$split == "fixture" else rep(TRUE, n)
+  md <- suppressWarnings(as.Date(substr(as.character(out$match_date), 1L, 10L)))
+  today <- Sys.Date()
+  horizon <- max(1L, min(16L, as.integer(forecast_days)))
+  in_win <- which(is_up & !is.na(md) & md >= (today - 1L) & md <= (today + horizon - 1L))
+  if (length(in_win) == 0L) {
+    attr(out, "kickoff_weather_meta") <- list(n_in_window = 0L, n_geocoded = 0L, n_fetched = 0L, n_locations = 0L)
+    return(out)
+  }
+
+  # Read only the required venue + local kickoff time columns from opta_fixtures.parquet
+  pq_cols <- names(arrow::open_dataset(opta_fixtures_path)$schema)
+  want_cols <- c("match_id", "venue_name", "venue_latitude", "venue_longitude", "local_date", "local_time")
+  if (!all(c("match_id", "venue_latitude", "venue_longitude") %in% pq_cols)) {
+    attr(out, "kickoff_weather_meta") <- list(n_in_window = length(in_win), n_geocoded = 0L, n_fetched = 0L, n_locations = 0L)
+    return(out)
+  }
+  fx_meta <- as.data.frame(arrow::read_parquet(
+    opta_fixtures_path,
+    col_select = intersect(want_cols, pq_cols)
+  ))
+  fx_meta$match_id <- as.character(fx_meta$match_id)
+  fx_meta <- fx_meta[!duplicated(fx_meta$match_id), , drop = FALSE]
+
+  m_idx <- match(as.character(out$match_id[in_win]), fx_meta$match_id)
+  matched <- !is.na(m_idx)
+  if (!any(matched)) {
+    attr(out, "kickoff_weather_meta") <- list(n_in_window = length(in_win), n_geocoded = 0L, n_fetched = 0L, n_locations = 0L)
+    return(out)
+  }
+
+  sub_rows <- in_win[matched]
+  sub_meta <- fx_meta[m_idx[matched], , drop = FALSE]
+
+  # Populate venue_name where missing
+  if ("venue_name" %in% names(sub_meta)) {
+    vn <- as.character(sub_meta$venue_name)
+    fill_vn <- is.na(out$venue_name[sub_rows]) & !is.na(vn) & nzchar(vn)
+    out$venue_name[sub_rows[fill_vn]] <- vn[fill_vn]
+  }
+
+  lat <- suppressWarnings(as.numeric(sub_meta$venue_latitude))
+  lon <- suppressWarnings(as.numeric(sub_meta$venue_longitude))
+  ld <- if ("local_date" %in% names(sub_meta)) {
+    s <- as.character(sub_meta$local_date)
+    ifelse(!is.na(s) & nchar(s) >= 10L, substr(s, 1L, 10L), as.character(md[sub_rows]))
+  } else {
+    as.character(md[sub_rows])
+  }
+  lt <- if ("local_time" %in% names(sub_meta)) as.character(sub_meta$local_time) else rep(NA_character_, length(sub_rows))
+
+  valid_geo <- is.finite(lat) & is.finite(lon) & abs(lat) <= 90 & abs(lon) <= 180 &
+    !is.na(ld) & grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", ld)
+  if (!any(valid_geo)) {
+    attr(out, "kickoff_weather_meta") <- list(n_in_window = length(in_win), n_geocoded = 0L, n_fetched = 0L, n_locations = 0L)
+    return(out)
+  }
+
+  geo_rows <- sub_rows[valid_geo]
+  geo_lat <- round(lat[valid_geo], 3L)
+  geo_lon <- round(lon[valid_geo], 3L)
+  geo_ld <- ld[valid_geo]
+  geo_lt <- lt[valid_geo]
+
+  loc_key <- sprintf("%.3f,%.3f", geo_lat, geo_lon)
+  uniq_keys <- unique(loc_key)
+  u_idx <- match(uniq_keys, loc_key)
+  u_lat <- geo_lat[u_idx]
+  u_lon <- geo_lon[u_idx]
+
+  # Fetch Open-Meteo hourly forecasts in deduplicated location batches
+  hourly_by_loc <- new.env(hash = TRUE, parent = emptyenv())
+  bs <- max(1L, as.integer(batch_size))
+  n_loc <- length(uniq_keys)
+  starts <- seq.int(1L, n_loc, by = bs)
+
+  for (st in starts) {
+    en <- min(n_loc, st + bs - 1L)
+    idx_b <- st:en
+    url <- paste0(
+      "https://api.open-meteo.com/v1/forecast",
+      "?latitude=", paste(sprintf("%.3f", u_lat[idx_b]), collapse = ","),
+      "&longitude=", paste(sprintf("%.3f", u_lon[idx_b]), collapse = ","),
+      "&hourly=temperature_2m,precipitation,wind_speed_10m",
+      "&forecast_days=", horizon,
+      "&timezone=auto"
+    )
+    js <- tryCatch({
+      resp <- httr2::request(url) |>
+        httr2::req_headers(`User-Agent` = "panna-r-package/0.2.0") |>
+        httr2::req_timeout(timeout_sec) |>
+        httr2::req_retry(max_tries = 3L, backoff = function(i) 2^i) |>
+        httr2::req_perform()
+      jsonlite::fromJSON(httr2::resp_body_string(resp), simplifyVector = FALSE)
+    }, error = function(e) {
+      NULL
+    })
+    if (is.null(js)) next
+
+    # Single location returns an object with $hourly; multiple return a list of objects
+    items <- if (!is.null(js$hourly)) list(js) else js
+    if (length(items) != length(idx_b)) next
+
+    for (j in seq_along(idx_b)) {
+      h <- items[[j]]$hourly
+      if (is.null(h) || is.null(h$time) || length(h$time) == 0L) next
+      to_num <- function(lst) {
+        vapply(lst, function(x) if (is.null(x)) NA_real_ else as.numeric(x), numeric(1L))
+      }
+      hourly_by_loc[[uniq_keys[idx_b[j]]]] <- list(
+        time = as.character(unlist(h$time, use.names = FALSE)),
+        temp = to_num(h$temperature_2m),
+        rain = to_num(h$precipitation),
+        wind = to_num(h$wind_speed_10m)
+      )
+    }
+  }
+
+  # Extract exact 2-hour match window [kickoff_h, kickoff_h+1] and pre-3h [kickoff_h-3, kickoff_h-1]
+  n_fetched <- 0L
+  for (k in seq_along(geo_rows)) {
+    hdat <- hourly_by_loc[[loc_key[k]]]
+    if (is.null(hdat)) next
+
+    hr <- 15L
+    t_str <- geo_lt[k]
+    if (!is.na(t_str) && grepl("^[0-9]{2}", t_str)) {
+      hr_parsed <- suppressWarnings(as.integer(substr(t_str, 1L, 2L)))
+      if (is.finite(hr_parsed) && hr_parsed >= 0L && hr_parsed <= 23L) hr <- hr_parsed
+    }
+    t_key <- sprintf("%sT%02d:00", geo_ld[k], hr)
+    pos <- match(t_key, hdat$time)
+    if (is.na(pos) || (pos + 1L) > length(hdat$time)) next
+
+    sl <- pos:(pos + 1L)
+    w_mean <- mean(hdat$wind[sl], na.rm = TRUE)
+    r_2h <- sum(hdat$rain[sl], na.rm = TRUE)
+    r_pre <- if (pos > 1L) sum(hdat$rain[max(1L, pos - 3L):(pos - 1L)], na.rm = TRUE) else 0.0
+    t_mean <- mean(hdat$temp[sl], na.rm = TRUE)
+
+    if (!is.finite(w_mean) || !is.finite(r_2h) || !is.finite(t_mean)) next
+
+    ri <- geo_rows[k]
+    if (!is.finite(out$wind_kmh[ri])) out$wind_kmh[ri] <- w_mean
+    if (!is.finite(out$rain_mm[ri])) out$rain_mm[ri] <- r_2h
+    if (!is.finite(out$rain_pre3h_mm[ri])) out$rain_pre3h_mm[ri] <- r_pre
+    if (!is.finite(out$temp_c[ri])) out$temp_c[ri] <- t_mean
+    n_fetched <- n_fetched + 1L
+  }
+
+  attr(out, "kickoff_weather_meta") <- list(
+    n_in_window = length(in_win),
+    n_geocoded = length(geo_rows),
+    n_fetched = n_fetched,
+    n_locations = n_loc
+  )
+  out
+}

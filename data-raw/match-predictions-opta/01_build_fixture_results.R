@@ -730,8 +730,13 @@ if (!is.null(fixtures_df) && nrow(fixtures_df) > 0L) {
   # Either way, including these in the fixtures pool poisons the simulator:
   # the match won't actually be played, but the projector treats it as
   # remaining-games-to-simulate.
+  # Also drop past-dated "Playing" rows: they were captured mid-match during an
+  # earlier scrape with a non-final running score (so §7 intentionally did not
+  # promote them to Played), and by the next day the match is over and must not
+  # ship as an upcoming fixture (which trips step 10's panna#75 stale-status gate).
   stuck <- !is.na(fx_dates) & fx_dates < Sys.Date() &
-           fixtures_df$match_status != "Played" & !fx_has_score
+           fixtures_df$match_status != "Played" &
+           (!fx_has_score | fixtures_df$match_status == "Playing")
   n_stuck <- sum(stuck, na.rm = TRUE)
   if (n_stuck > 0L) {
     by_lg <- table(fixtures_df$league[stuck])

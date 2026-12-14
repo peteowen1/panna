@@ -331,16 +331,38 @@ if (nrow(fixtures) == 0) {
 
   # Apply validated Euro-10 kickoff-hour weather O/U 2.5 calibration (wind -> Under,
   # rain & temp -> Over; p = 0.0195 MODEL BETTER on n = 3,917 untouched holdout).
-  # Gracefully falls back to unadjusted Dixon-Coles prob_over25 when weather is absent/NA.
+  # Fetches live Open-Meteo hourly kickoff forecasts for upcoming fixtures within the
+  # 16-day forecast horizon when weather columns are absent, and gracefully falls back
+  # to unadjusted Dixon-Coles prob_over25 when weather is absent/NA or out of horizon.
   prob_over25_final <- deriv_dc$prob_over25
   tryCatch({
     wx_in <- fixtures
     wx_in$prob_over25 <- prob_over25_final
+    has_wx_vals <- any(vapply(
+      c("wind_kmh", "kickoff_wind_kmh", "wind_avg", "rain_mm", "temp_c"),
+      function(cl) cl %in% names(wx_in) && any(is.finite(suppressWarnings(as.numeric(wx_in[[cl]])))),
+      logical(1L)
+    ))
+    if (!has_wx_vals) {
+      wx_in <- fetch_kickoff_weather_for_fixtures(wx_in)
+      wx_meta <- attr(wx_in, "kickoff_weather_meta")
+      if (!is.null(wx_meta)) {
+        message(sprintf(
+          "  Live Open-Meteo kickoff forecast: %d/%d in-horizon fixture(s) fetched (%d geocoded across %d unique stadium(s))",
+          wx_meta$n_fetched, wx_meta$n_in_window, wx_meta$n_geocoded, wx_meta$n_locations
+        ))
+      }
+    }
     wx_adj <- apply_kickoff_weather_ou25_df(wx_in, prob_col = "prob_over25")
     n_wx <- sum(wx_adj$weather_applied, na.rm = TRUE)
     if (n_wx > 0L) {
       prob_over25_final <- wx_adj$prob_over25
-      message(sprintf("  Applied kickoff-weather O/U 2.5 calibration to %d/%d match(es)", n_wx, nrow(fixtures)))
+      shifts <- wx_adj$weather_logit_shift[wx_adj$weather_applied]
+      n_roof <- sum(wx_adj$roof_closed[wx_adj$weather_applied], na.rm = TRUE)
+      message(sprintf(
+        "  Applied kickoff-weather O/U 2.5 calibration to %d/%d match(es) (logit shift: min=%.4f, median=%.4f, max=%.4f; %d retractable roof shielded)",
+        n_wx, nrow(fixtures), min(shifts), stats::median(shifts), max(shifts), n_roof
+      ))
     } else {
       message("  Kickoff-weather O/U 2.5 calibration: no weather columns/values present (graceful fallback to Dixon-Coles O/U 2.5)")
     }
@@ -433,9 +455,9 @@ if (nrow(fixtures) == 0) {
   csv_path <- file.path(cache_dir, "predictions.csv")
   write.csv(published, csv_path, row.names = FALSE)
 
-  # Save parquet for GitHub release upload
+  # Save parquet for GitHub release upload (explicit SNAPPY for DuckDB-WASM/Hyparquet compatibility)
   parquet_path <- file.path(cache_dir, "predictions.parquet")
-  arrow::write_parquet(published, parquet_path)
+  arrow::write_parquet(published, parquet_path, compression = "snappy")
 
   # 10. Summary ----
 
