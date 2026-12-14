@@ -65,13 +65,26 @@ upcoming <- fixture_results[fixture_results$match_status != "Played", ]
 
 # Load lineups
 rapm_cache <- file.path("data-raw", "cache-opta", "01_raw_data.rds")
+played_opta_lu_path <- file.path(opta_data_dir(), "opta_lineups.parquet")
 if (file.exists(rapm_cache)) {
   message("  Loading lineups from RAPM cache...")
   raw_data <- readRDS(rapm_cache)
   lineups <- raw_data$lineups
   rm(raw_data); gc(verbose = FALSE)
+} else if (file.exists(played_opta_lu_path)) {
+  message("  Loading played lineups directly from opta_lineups.parquet (single pass)...")
+  lineups <- supplement_played_lineups(NULL, played$match_id, played_opta_lu_path)
+  if (nrow(lineups) > 0L && !"league" %in% names(lineups)) {
+    lineups$league <- played$league[match(as.character(lineups$match_id), as.character(played$match_id))]
+  }
+  if (nrow(lineups) == 0) {
+    .degrade_loudly("No lineups loaded - model will train WITHOUT skill features.")
+    team_skill_features <- NULL
+    saveRDS(team_skill_features, output_path)
+    break
+  }
 } else {
-  # GHA mode: load from consolidated Opta data
+  # Legacy fallback: per-league Opta files
   message("  Loading lineups from consolidated Opta data...")
   leagues <- unique(played$league)
   all_lineups <- list()
@@ -102,8 +115,7 @@ if (file.exists(rapm_cache)) {
 
 # Supplement played matches absent from the RAPM cache (matches played after
 # 01_raw_data.rds was last built, or non-RAPM competitions) from opta_lineups.parquet
-played_opta_lu_path <- file.path(opta_data_dir(), "opta_lineups.parquet")
-if (file.exists(played_opta_lu_path)) {
+if (file.exists(rapm_cache) && file.exists(played_opta_lu_path)) {
   n_before_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
   lineups <- supplement_played_lineups(lineups, played$match_id, played_opta_lu_path)
   n_after_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
@@ -182,6 +194,19 @@ if (length(batch_failed) > 0) {
                   paste(batch_failed, collapse = ", ")))
 }
 
+# Pre-filter match_stats to upcoming players and free the 2.5M-row table before
+# the per-date aggregation loop (saves ~4 GB peak RAM when use_batch is TRUE).
+if (use_batch) {
+  if (nrow(upcoming) > 0 && "player_id" %in% names(match_stats)) {
+    up_teams <- unique(c(upcoming$home_team_id, upcoming$away_team_id))
+    up_pids <- unique(lineups$player_id[lineups$is_starter & lineups$team_id %in% up_teams])
+    match_stats <- match_stats[match_stats$player_id %in% up_pids, ]
+  } else {
+    match_stats <- match_stats[0, , drop = FALSE]
+  }
+  gc(verbose = FALSE)
+}
+
 for (td_i in seq_along(target_values)) {
   target_date <- target_values[td_i]
 
@@ -189,6 +214,7 @@ for (td_i in seq_along(target_values)) {
     skills <- if (use_batch) skills_by_date[[format(target_date)]] else
       estimate_player_skills(match_stats = match_stats, decay_params = decay_params,
                              target_date = target_date)
+    if (use_batch) skills_by_date[[format(target_date)]] <- NULL
 
     if (is.null(skills) || nrow(skills) == 0) next
 

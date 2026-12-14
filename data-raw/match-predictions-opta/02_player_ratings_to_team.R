@@ -136,19 +136,21 @@ if (is.data.frame(seasonal_data)) {
     stop("arrow package not available — required to read opta_epr_weekly.parquet",
          call. = FALSE)
   }
-  epr_w <- as.data.frame(arrow::read_parquet(epr_path))
-  epr_w$snapshot_date <- as.Date(epr_w$snapshot_date)
-  epr_w$snapshot_season_end_year <- ifelse(
-    as.integer(format(epr_w$snapshot_date, "%m")) >= 7L,
-    as.integer(format(epr_w$snapshot_date, "%Y")) + 1L,
-    as.integer(format(epr_w$snapshot_date, "%Y"))
-  )
+  epr_dt <- data.table::as.data.table(arrow::read_parquet(
+    epr_path, col_select = c("player_id", "snapshot_date", "epr", "epr_offensive", "epr_defensive")
+  ))
+  epr_dt[, snapshot_date := as.Date(snapshot_date)]
+  epr_dt[, snapshot_season_end_year := data.table::fifelse(
+    data.table::month(snapshot_date) >= 7L,
+    data.table::year(snapshot_date) + 1L,
+    data.table::year(snapshot_date)
+  )]
   # Latest snapshot per (player_id, season)
-  epr_dt <- data.table::as.data.table(epr_w)
   data.table::setorder(epr_dt, player_id, snapshot_season_end_year, -snapshot_date)
   epr_seasonal <- epr_dt[, .SD[1L],
                           by = .(player_id, season_end_year = snapshot_season_end_year),
                           .SDcols = c("epr", "epr_offensive", "epr_defensive")]
+  epr_w <- NULL
   ratings <- merge(ratings, as.data.frame(epr_seasonal),
                     by = c("player_id", "season_end_year"), all.x = TRUE)
   # TODO(panna#74): NA→0 imputation here violates the no-silent-imputation
@@ -254,13 +256,22 @@ if (!any(c("player_id", "player_name") %in% names(ratings))) {
 
 # 5. Load Lineups ----
 
-# Try RAPM cache first
+# Try RAPM cache first; otherwise read consolidated opta_lineups.parquet in a
+# single pass when present (avoids ~350 sequential Parquet scans that exhaust
+# memory on 16 GB runners).
 rapm_cache <- file.path("data-raw", "cache-opta", "01_raw_data.rds")
+played_opta_lu_path <- file.path(opta_data_dir(), "opta_lineups.parquet")
 if (file.exists(rapm_cache)) {
   message("  Loading lineups from RAPM cache...")
   raw_data <- readRDS(rapm_cache)
   lineups <- raw_data$lineups
   rm(raw_data); gc(verbose = FALSE)
+} else if (file.exists(played_opta_lu_path)) {
+  message("  Loading played lineups directly from opta_lineups.parquet (single pass)...")
+  lineups <- supplement_played_lineups(NULL, played$match_id, played_opta_lu_path)
+  if (nrow(lineups) > 0L && !"league" %in% names(lineups)) {
+    lineups$league <- played$league[match(as.character(lineups$match_id), as.character(played$match_id))]
+  }
 } else {
   message("  Loading lineups from Opta data...")
   leagues <- unique(played$league)
@@ -288,8 +299,7 @@ if (file.exists(rapm_cache)) {
 # played after 01_raw_data.rds was last rebuilt, or competitions outside
 # the RAPM scope) from opta_lineups.parquet so they do not drop out of
 # 02_team_ratings.rds and become NA home_sum_epr / away_sum_epr in step 04.
-played_opta_lu_path <- file.path(opta_data_dir(), "opta_lineups.parquet")
-if (file.exists(played_opta_lu_path)) {
+if (file.exists(rapm_cache) && file.exists(played_opta_lu_path)) {
   n_before_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
   lineups <- supplement_played_lineups(lineups, played$match_id, played_opta_lu_path)
   n_after_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))

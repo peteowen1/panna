@@ -367,7 +367,7 @@ message(sprintf("  Honest-record gate passed: %d in-sample rows carry no numbers
                 sum(mp_dt$split == "train"), sum(mp_dt$record == "retrodiction"),
                 sum(mp_dt$record == "forecast")))
 
-arrow::write_parquet(match_predictions, predictions_output)
+arrow::write_parquet(match_predictions, predictions_output, compression = "snappy")
 message(sprintf("  Written: %s", predictions_output))
 
 # 4b. Build Season Standings Parquet ----
