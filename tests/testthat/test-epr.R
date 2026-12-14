@@ -295,3 +295,48 @@ test_that("calculate_epr supports cross-league all_lineups hygiene and additive 
   # Identity epr == epr_offensive + epr_defensive holds everywhere
   expect_equal(m7b$epr, m7b$epr_offensive + m7b$epr_defensive, tolerance = 1e-12)
 })
+
+
+test_that("calculate_epr applies exact Unbiased EMA-Lag delta for active veterans and youth while preserving epr = off + def", {
+  ref <- as.Date("2026-05-01")
+  dates <- seq(ref - 7L - 14L * 79L, ref - 7L, by = "14 days")  # ~3 yrs active biweekly
+  n_g <- length(dates)
+  pgd <- data.table::rbindlist(lapply(c("vet38", "young20", "nodob"), function(pid) {
+    data.table::data.table(
+      player_id = pid,
+      player_name = pid,
+      match_id = paste0(pid, "_", seq_len(n_g)),
+      match_date = dates,
+      minutes_played = 90,
+      epv_offensive = 0.45,
+      epv_defensive = 0.15
+    )
+  }))
+  dob <- data.frame(
+    player_id = c("vet38", "young20", "nodob"),
+    dob = as.Date(c("1988-05-01", "2006-05-01", NA)),
+    stringsAsFactors = FALSE
+  )
+
+  base <- calculate_epr(pgd, ref_date = ref, apply_age = FALSE)
+  lag  <- calculate_epr(pgd, ref_date = ref, dob = dob, apply_age = TRUE, age_mode = "ema_lag")
+  gap  <- calculate_epr(pgd, ref_date = ref, dob = dob, apply_age = TRUE, age_mode = "gap")
+
+  # Hand-verify exact EMA-Lag delta using EPR decay weights (decay_offensive == decay_defensive == 400)
+  w_epr <- exp(-as.numeric(ref - dates) / EPR_DECAY_OFFENSIVE)
+  exp_v38 <- football_age_curve(as.numeric(ref - as.Date("1988-05-01")) / 365.25) -
+    sum(w_epr * football_age_curve(as.numeric(dates - as.Date("1988-05-01")) / 365.25)) / sum(w_epr)
+  exp_y20 <- football_age_curve(as.numeric(ref - as.Date("2006-05-01")) / 365.25) -
+    sum(w_epr * football_age_curve(as.numeric(dates - as.Date("2006-05-01")) / 365.25)) / sum(w_epr)
+
+  expect_equal(lag[player_id == "vet38", epr] - base[player_id == "vet38", epr], exp_v38, tolerance = 1e-10)
+  expect_equal(lag[player_id == "young20", epr] - base[player_id == "young20", epr], exp_y20, tolerance = 1e-10)
+  # Active 38yo drops substantially more under EMA-Lag than gap-only; active 20yo rises more
+  expect_lt(lag[player_id == "vet38", epr], gap[player_id == "vet38", epr] - 0.005)
+  expect_gt(lag[player_id == "young20", epr], gap[player_id == "young20", epr] + 0.005)
+  # Missing DOB untouched
+  expect_equal(lag[player_id == "nodob", epr], base[player_id == "nodob", epr], tolerance = 1e-12)
+  # Exact epr == epr_offensive + epr_defensive identity everywhere
+  expect_equal(lag$epr, lag$epr_offensive + lag$epr_defensive, tolerance = 1e-12)
+  expect_equal(gap$epr, gap$epr_offensive + gap$epr_defensive, tolerance = 1e-12)
+})

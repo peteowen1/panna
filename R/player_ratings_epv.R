@@ -90,10 +90,14 @@ EPR_LEAGUE_TIERS <- list(
 #'   when \code{apply_age = TRUE}. If \code{NULL} and \code{player_game_epv}
 #'   already has a \code{dob} column, uses that.
 #' @param apply_age Logical. If \code{TRUE}, applies the OOS-validated additive
-#'   longitudinal concave age-curve delta (\code{\link{football_age_delta}},
-#'   \code{peak = 25.6}) on top of Bayesian-shrunk EPR (\code{M7b_BayesPrior_Age}).
+#'   longitudinal concave age-curve delta (\code{\link{apply_concave_age_delta}},
+#'   \code{peak = 25.6}) on top of Bayesian-shrunk EPR: Unbiased EMA-Lag
+#'   (\code{age_mode = "ema_lag"}, default: \code{mu_age(a_now) - mu_age_bar_ema})
+#'   or gap-only (\code{age_mode = "gap"}: \code{mu_age(a_now) - mu_age(a_last)}).
 #'   Players with missing DOB gracefully receive a \code{0} delta. Default
 #'   \code{FALSE} for backwards compatibility.
+#' @param age_mode Character; \code{"ema_lag"} (default, Unbiased EMA-Lag using
+#'   exact EPR decay weights) or \code{"gap"} (legacy gap-only delta).
 #' @param all_lineups Optional cross-league lineups table (\code{player_id},
 #'   \code{match_date}, \code{minutes_played}) used to determine each player's
 #'   true cross-league last match date before \code{ref_date} so cross-league
@@ -111,7 +115,9 @@ calculate_epr <- function(player_game_epv, ref_date = NULL,
                            league_baseline = TRUE,
                            dob = NULL,
                            apply_age = FALSE,
+                           age_mode = c("ema_lag", "gap"),
                            all_lineups = NULL) {
+  age_mode <- match.arg(age_mode)
   dt <- data.table::as.data.table(player_game_epv)
 
   if (!inherits(dt$match_date, "Date")) {
@@ -229,15 +235,25 @@ calculate_epr <- function(player_game_epv, ref_date = NULL,
                           (wt_def + prior_games)]
   agg[, epr := epr_offensive + epr_defensive]
 
-  # Optional additive longitudinal concave age-curve delta (M7b_BayesPrior_Age)
+  # Optional additive longitudinal concave age-curve delta (Unbiased EMA-Lag or gap)
   if (isTRUE(apply_age)) {
     if (is.null(dob) && any(c("dob", "date_of_birth") %in% names(dt))) {
       dob_c <- intersect(c("dob", "date_of_birth"), names(dt))[1L]
       dob <- dt[!is.na(get(dob_c)), .(dob = get(dob_c)[1L]), by = player_id]
     }
     last_vec <- stats::setNames(agg$.last_match_date, as.character(agg$player_id))
+    mu_ema_tbl <- NULL
+    if (identical(age_mode, "ema_lag")) {
+      dt[, .w_age := 0.5 * (w_off + w_def)]
+      mu_ema_tbl <- compute_player_mu_age_ema(
+        dt, dob = dob, reference_date = ref_date,
+        weight_col = ".w_age", strict_before = TRUE
+      )
+      dt[, .w_age := NULL]
+    }
     agg <- apply_concave_age_delta(
-      agg, dob = dob, last_dates = last_vec, reference_date = ref_date
+      agg, dob = dob, last_dates = last_vec, reference_date = ref_date,
+      mu_age_ema = mu_ema_tbl
     )
   }
 
@@ -757,6 +773,14 @@ calculate_epr_regression <- function(player_game_epv,
 #'       (split 50/50 across offence and defence), end-added by each player's
 #'       decay-weighted league exposure strictly before \code{ref_date}.
 #'   }
+#' @param dob Optional DOB lookup (named \code{Date} vector keyed by
+#'   \code{player_id}, or data.frame with \code{player_id} and \code{dob}) used
+#'   when \code{apply_age = TRUE}.
+#' @param apply_age Logical; if \code{TRUE}, applies the OOS-validated additive
+#'   longitudinal concave age-curve delta (\code{\link{apply_concave_age_delta}})
+#'   using Unbiased EMA-Lag (\code{age_mode = "ema_lag"}, default) or gap-only
+#'   (\code{age_mode = "gap"}). Default \code{FALSE} for backwards compatibility.
+#' @param age_mode Character; \code{"ema_lag"} (default) or \code{"gap"}.
 #' @param verbose Print step timings (default \code{FALSE}).
 #' @param ... Additional arguments passed to
 #'   \code{\link{calculate_epr_regression}}.
@@ -772,8 +796,12 @@ build_epr_from_net_goals <- function(game_logs,
                                      half_life = 600,
                                      prior_strength = 5,
                                      league_offsets = NULL,
+                                     dob = NULL,
+                                     apply_age = FALSE,
+                                     age_mode = c("ema_lag", "gap"),
                                      verbose = FALSE,
                                      ...) {
+  age_mode <- match.arg(age_mode)
   if (!is.numeric(half_life) || length(half_life) != 1L || !is.finite(half_life) || half_life <= 0) {
     cli::cli_abort("{.arg half_life} must be one positive number in days.")
   }
@@ -792,7 +820,39 @@ build_epr_from_net_goals <- function(game_logs,
     verbose = verbose,
     ...
   )
-  if (is.null(league_offsets) || nrow(res) == 0L) return(res)
+  if (nrow(res) == 0L) return(res)
+
+  apply_epr_age <- function(r_dt) {
+    if (!isTRUE(apply_age) || nrow(r_dt) == 0L) return(r_dt)
+    gl_a <- data.table::as.data.table(game_logs)
+    if (!inherits(gl_a$match_date, "Date")) gl_a[, match_date := as.Date(match_date)]
+    rd_a <- if (is.null(ref_date)) max(gl_a$match_date, na.rm = TRUE) else as.Date(ref_date)
+    gl_a <- gl_a[!is.na(match_date) & match_date < rd_a]
+    if (nrow(gl_a) == 0L) return(r_dt)
+    dob_a <- dob
+    if (is.null(dob_a) && any(c("dob", "date_of_birth") %in% names(gl_a))) {
+      dob_c <- intersect(c("dob", "date_of_birth"), names(gl_a))[1L]
+      dob_a <- gl_a[!is.na(get(dob_c)), .(dob = get(dob_c)[1L]), by = player_id]
+    }
+    last_dt <- gl_a[, .(last_match_date = max(match_date)), by = player_id]
+    last_v <- stats::setNames(last_dt$last_match_date, as.character(last_dt$player_id))
+    mu_ema <- if (identical(age_mode, "ema_lag")) {
+      compute_player_mu_age_ema(
+        gl_a, dob = dob_a, reference_date = rd_a,
+        decay_days = decay, strict_before = TRUE
+      )
+    } else {
+      NULL
+    }
+    r_adj <- apply_concave_age_delta(
+      r_dt, dob = dob_a, last_dates = last_v, reference_date = rd_a,
+      mu_age_ema = mu_ema
+    )
+    data.table::setorder(r_adj, -epr)
+    r_adj[]
+  }
+
+  if (is.null(league_offsets)) return(apply_epr_age(res))
 
   gl <- data.table::as.data.table(game_logs)
   if (!"minutes_played" %in% names(gl) && "total_minutes" %in% names(gl)) {
@@ -871,6 +931,7 @@ build_epr_from_net_goals <- function(game_logs,
   res[, epr := epr_offensive + epr_defensive]
   res[, epr_league_offset := .poff + .pdef]
   res[, c(".poff", ".pdef") := NULL]
+  res <- apply_epr_age(res)
   data.table::setorder(res, -epr)
   res[]
 }
