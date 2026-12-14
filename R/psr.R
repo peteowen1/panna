@@ -333,21 +333,35 @@
   }
 
   # === PRE-COMPUTE SHARED STATE ===
+  # Avoid copying all ~150 stat columns of match_stats (3.2+ GB on GHA):
+  # hold a single integer date-sort index `ord` and slice stat columns lazily
+  # per date window. Caller's match_stats is never mutated.
+  n_rows <- nrow(match_stats)
+  avail_names <- names(match_stats)
+  raw_dates <- match_stats[["match_date"]]
+  if (!inherits(raw_dates, "Date")) raw_dates <- as.Date(raw_dates)
+  ord <- order(raw_dates, na.last = FALSE)
+  dt_dates <- raw_dates[ord]
+  rm(raw_dates)
 
-  dt <- data.table::as.data.table(match_stats)
-  if (!inherits(dt$match_date, "Date")) dt[, match_date := as.Date(match_date)]
-  data.table::setkey(dt, match_date)
+  dt_pid <- match_stats[["player_id"]][ord]
+  dt_pname <- match_stats[["player_name"]][ord]
+  dt_pos <- if ("position" %in% avail_names) match_stats[["position"]][ord] else rep(NA_character_, n_rows)
+  dt_tmins <- match_stats[["total_minutes"]][ord]
 
-  # Resolve positions once
-  dt <- .resolve_positions(dt)
-  player_pos <- .modal_pos_group(dt)
-  player_names <- dt[, .(player_name = player_name[1]), by = player_id]
+  .slice_num0 <- function(vec, idx) {
+    v <- vec[idx]
+    if (!is.numeric(v)) v <- as.numeric(v)
+    na_i <- which(is.na(v))
+    if (length(na_i) > 0L) v[na_i] <- 0
+    v
+  }
 
   # Auto-detect stat columns via the ONE shared detector (catches _p90 AND
   # _per90 xMetrics rates + registered skill cols). See .detect_skill_stat_cols.
   eff_map <- .classify_skill_stats()
-  stat_cols <- .detect_skill_stat_cols(dt)
-  eff_cols <- intersect(names(eff_map), names(dt))  # subset needing denominators
+  stat_cols <- .detect_skill_stat_cols(match_stats)
+  eff_cols <- intersect(names(eff_map), avail_names)  # subset needing denominators
 
   if (length(stat_cols) == 0) {
     cli::cli_warn("No stat columns found in match_stats.")
@@ -384,32 +398,46 @@
     }
   }
 
-  # Position multipliers & grand means -- compute once
-  pos_multipliers <- .resolve_position_multipliers(decay_params, dt, stat_cols)
+  # Position multipliers & grand means -- compute once.
+  # When as_of = TRUE, player_pos is unused (positions accumulate incrementally
+  # from raw `position`) and cached position_multipliers are already verified above.
+  # When centres_asof = TRUE, grand_means is overwritten on the first non-empty
+  # date from running sums, so skip the full-table scan (~1.9 GB on GHA).
+  pos_multipliers <- .resolve_position_multipliers(decay_params, match_stats, stat_cols)
 
-  grand_means <- .stat_grand_means(dt, stat_cols, decay_params$prior_centers)
-
-  # Pre-compute minutes/90
-  dt[, .mins_90 := data.table::fifelse(is.na(total_minutes), 0,
-                                        as.numeric(total_minutes) / 90)]
-
-  # Pre-convert stat values to numeric, NA -> 0
-  for (sc in stat_cols) {
-    if (!is.numeric(dt[[sc]])) {
-      data.table::set(dt, j = sc, value = as.numeric(dt[[sc]]))
-    }
-    na_idx <- which(is.na(dt[[sc]]))
-    if (length(na_idx) > 0) data.table::set(dt, i = na_idx, j = sc, value = 0)
+  if (!as_of) {
+    pos_dt <- data.table::data.table(player_id = dt_pid, position = dt_pos)
+    pos_dt <- .resolve_positions(pos_dt)
+    player_pos <- .modal_pos_group(pos_dt)
+    rm(pos_dt)
   }
 
-  # Pre-compute denominators for efficiency stats (skip missing)
-  eff_denoms <- list()
+  grand_means <- if (centres_asof) {
+    stats::setNames(numeric(length(stat_cols)), stat_cols)
+  } else {
+    .stat_grand_means(
+      list(total_minutes = dt_tmins), stat_cols, decay_params$prior_centers,
+      take = function(sc) match_stats[[sc]][ord],
+      available = avail_names, gc_every = 20L
+    )
+  }
+
+  # Pre-compute minutes/90
+  dt_mins90 <- data.table::fifelse(is.na(dt_tmins), 0, as.numeric(dt_tmins) / 90)
+
+  # Check denominator column availability for efficiency stats (skip missing);
+  # denominators are sliced per date window instead of holding full-length copies.
+  .has_denom_cols <- function(spec) {
+    if (grepl("\\+", spec)) {
+      any(strsplit(spec, "\\+")[[1]] %in% avail_names)
+    } else {
+      spec %in% avail_names
+    }
+  }
   skip_stats <- character(0)
   for (sc in eff_cols) {
-    if (sc %in% names(eff_map)) {
-      d <- .compute_denominator(dt, eff_map[[sc]])
-      if (is.null(d)) { skip_stats <- c(skip_stats, sc); next }
-      eff_denoms[[sc]] <- d
+    if (sc %in% names(eff_map) && !.has_denom_cols(eff_map[[sc]])) {
+      skip_stats <- c(skip_stats, sc)
     }
   }
   if (length(skip_stats) > 0) {
@@ -433,9 +461,11 @@
   }, numeric(1))
 
   # Build player index: integer mapping for rowsum()
-  all_player_ids <- sort(unique(dt$player_id))
+  all_player_ids <- sort(unique(dt_pid))
   n_players <- length(all_player_ids)
-  pid_int <- match(dt$player_id, all_player_ids)  # integer index per row
+  pid_int <- match(dt_pid, all_player_ids)  # integer index per row
+  pname_lookup <- dt_pname[match(all_player_ids, dt_pid)]
+  rm(dt_pid, dt_pname)
 
   # Pre-compute position-specific prior centers per player (constant across dates)
   # as_of: start from "no player has a position yet" (all NA); the loop below
@@ -472,16 +502,17 @@
   # match before the current date. Ties go to the first group in sorted order,
   # which is what table()/which.max() does in .modal_pos_group().
   if (as_of) {
-    raw_pg <- .simplify_position(dt$position)
+    raw_pg <- .simplify_position(dt_pos)
     pos_levels <- sort(unique(raw_pg[!is.na(raw_pg)]))
     raw_pg_int <- match(raw_pg, pos_levels)
+    rm(raw_pg)
     pos_cnt <- matrix(0, nrow = n_players, ncol = length(pos_levels))
     cur_pg <- rep(NA_character_, n_players)
     seen <- logical(n_players)
   }
+  rm(dt_pos)
 
-  # Player name/position lookup aligned to all_player_ids
-  pname_lookup <- player_names$player_name[match(all_player_ids, player_names$player_id)]
+  # Player position lookup aligned to all_player_ids
   ppos_lookup <- player_pg
 
   if (verbose) {
@@ -526,26 +557,18 @@
   prev_date <- ref_dates[1]  # will be adjusted
   cursor <- 0L  # index into dt -- rows 1:cursor have been processed
 
-  # Extract vectors we'll index repeatedly (avoid repeated dt[[]] access)
-  dt_dates <- dt$match_date
-  dt_mins90 <- dt$.mins_90
+  # Vectors we'll index repeatedly (dt_dates and dt_mins90 already extracted above)
   dt_pid_int <- pid_int
-
-  # Pre-extract stat value vectors
-  dt_stat_vals <- list()
-  for (sc in stat_cols) dt_stat_vals[[sc]] <- dt[[sc]]
 
   # Running prior-centre sums (centres_asof only): sum(stat x minutes) and
   # sum(minutes) over the rows before the current date, NA treated as 0 exactly
   # as .stat_grand_means() does.
   if (centres_asof) {
-    dt_wts <- data.table::fifelse(is.na(dt$total_minutes), 0, as.numeric(dt$total_minutes))
+    dt_wts <- data.table::fifelse(is.na(dt_tmins), 0, as.numeric(dt_tmins))
     cum_w <- 0
     cum_vw <- stats::setNames(numeric(length(stat_cols)), stat_cols)
   }
-
-  # Pre-extract efficiency denominators (already computed)
-  # eff_denoms[[sc]] is a full-length vector aligned with dt rows
+  rm(dt_tmins)
 
   # Pre-compute cursor positions for all ref_dates (vectorized binary search)
   # cursor_positions[i] = number of rows in dt with match_date < ref_dates[i]
@@ -570,7 +593,7 @@
   # the OLD decay while every date after it uses the NEW one, with no error
   # and no visible symptom. Counts alone can't see that (decay_params doesn't
   # change n_rows/n_players/n_dates), which is exactly why they aren't enough.
-  fingerprint <- list(n_rows = nrow(dt), n_players = n_players, n_dates = n_dates,
+  fingerprint <- list(n_rows = n_rows, n_players = n_players, n_dates = n_dates,
                       ref_dates_sum = sum(ref_dates_num),
                       min_weighted_90s = min_weighted_90s,
                       output_min_w90 = output_min_w90,
@@ -637,6 +660,7 @@
     # Collect into a local and store with results[i] <- list(val): assigning
     # NULL via results[[i]] DELETES the slot, shifting every later snapshot
     # one place left under the wrong date's name (review R044).
+    prev_cursor <- cursor
     val <- tryCatch({
       new_cursor <- cursor_positions[i]
 
@@ -647,6 +671,7 @@
 
       new_rows <- if (new_cursor > cursor) (cursor + 1L):new_cursor else integer(0)
       has_new <- length(new_rows) > 0
+      idx_rows <- if (has_new) ord[new_rows] else integer(0)
 
       # Days between this ref_date and the previous one (for decay of existing sums)
       if (i == 1) {
@@ -685,13 +710,24 @@
           den_players <- as.integer(rownames(den_contrib))
           rs$w_den[den_players] <- rs$w_den[den_players] + den_contrib[, 1]
 
-          # Numerator: rowsum of stat_mat * w_mins by player (all cols at once)
-          stat_mat <- matrix(0, nrow = length(new_rows), ncol = length(cols))
-          for (ci in seq_along(cols)) {
-            stat_mat[, ci] <- dt_stat_vals[[cols[ci]]][new_rows]
+          # Numerator: process in 20-column blocks, pre-multiplying by new_w_mins
+          # per column to avoid allocating two full n_new x n_cols matrices (~1.3 GB
+          # peak spike at late-season dates on 16 GB runners).
+          block_sz <- 20L
+          n_cols <- length(cols)
+          n_new <- length(new_rows)
+          for (b_start in seq.int(1L, n_cols, by = block_sz)) {
+            b_end <- min(b_start + block_sz - 1L, n_cols)
+            b_idx <- b_start:b_end
+            stat_mat <- matrix(0, nrow = n_new, ncol = length(b_idx))
+            for (k in seq_along(b_idx)) {
+              stat_mat[, k] <- .slice_num0(match_stats[[cols[b_idx[k]]]], idx_rows) * new_w_mins
+            }
+            num_contrib <- rowsum(stat_mat, new_pid, reorder = FALSE)
+            rs$w_num[den_players, b_idx] <-
+              rs$w_num[den_players, b_idx, drop = FALSE] + num_contrib
           }
-          num_contrib <- rowsum(stat_mat * new_w_mins, new_pid, reorder = FALSE)
-          rs$w_num[den_players, ] <- rs$w_num[den_players, ] + num_contrib
+          rm(stat_mat, num_contrib)
         }
 
         run_rate[[lam_key]] <- rs
@@ -712,9 +748,20 @@
           new_pid <- dt_pid_int[new_rows]
           new_days <- as.numeric(rd - dt_dates[new_rows])
           new_w <- exp(-lam * new_days)
-          new_denom <- eff_denoms[[sc]][new_rows]
+          denom_spec <- eff_map[[sc]]
+          if (grepl("\\+", denom_spec)) {
+            parts <- strsplit(denom_spec, "\\+")[[1]]
+            new_denom <- rep(0, length(idx_rows))
+            for (p in parts) {
+              if (p %in% avail_names) {
+                new_denom <- new_denom + .slice_num0(match_stats[[p]], idx_rows)
+              }
+            }
+          } else {
+            new_denom <- .slice_num0(match_stats[[denom_spec]], idx_rows)
+          }
 
-          num_v <- new_w * dt_stat_vals[[sc]][new_rows] * new_denom
+          num_v <- new_w * .slice_num0(match_stats[[sc]], idx_rows) * new_denom
           den_v <- new_w * new_denom
 
           num_contrib <- rowsum(num_v, new_pid, reorder = FALSE)
@@ -782,7 +829,9 @@
       if (centres_asof && has_new) {
         w_new <- dt_wts[new_rows]
         cum_w <- cum_w + sum(w_new)
-        for (sc in stat_cols) cum_vw[sc] <- cum_vw[sc] + sum(dt_stat_vals[[sc]][new_rows] * w_new)
+        for (sc in stat_cols) {
+          cum_vw[sc] <- cum_vw[sc] + sum(.slice_num0(match_stats[[sc]], idx_rows) * w_new)
+        }
         grand_means[stat_cols] <- if (cum_w > 0) cum_vw[stat_cols] / cum_w else 0
         for (ci in seq_along(rate_stats)) {
           sc <- rate_stats[ci]
@@ -887,6 +936,7 @@
       val <- chunk_path
     }
     results[i] <- list(val)
+    if ((cursor - prev_cursor) >= 50000L) gc(verbose = FALSE)
 
     # Checkpoint the running-sum state every 25 dates, so a kill mid-run loses
     # at most ~25 dates of recomputation rather than the whole history. Cheap

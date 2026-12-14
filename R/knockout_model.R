@@ -188,7 +188,12 @@ build_knockout_lookup <- function(match_dataset, goals_models, outcome_result,
     elo_diff = "elo",             rest_diff = "days_since_last",
     wpa_diff = "sum_wpa",         psv_diff = "sum_psv",
     centrality_diff = "avg_centrality",
-    sk_att_diff = "sk_att_composite", sk_def_diff = "sk_def_composite")
+    sk_att_diff = "sk_att_composite", sk_def_diff = "sk_def_composite",
+    next_cup4_diff = "next_cup4", rest_days_diff = "rest_days",
+    short_rest_diff = "short_rest", m14_diff = "m14",
+    fin_luck_diff = "fin_luck",   gk_luck_diff = "gk_luck",
+    promoted_diff = "promoted",   stakes_diff = "stakes",
+    dead_diff = "dead",           rel_fight_diff = "rel_fight")
   diff_cols <- grep("(_diff$|^diff_)", feature_cols, value = TRUE)
   diff_base <- character(0)
   for (dcol in diff_cols) {
