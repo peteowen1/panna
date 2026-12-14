@@ -663,6 +663,31 @@ test_that("supplement_played_lineups reads parquet path and repairs single-sided
   # Fast path: when all played matches are already complete, missing parquet path is never needed
   same <- panna:::supplement_played_lineups(repaired, "m1", tempfile(fileext = ".parquet"))
   expect_equal(nrow(same), 4L)
+
+  # NULL base + parquet pushdown filters out bench / NA-starter rows
+  supp_mixed <- rbind(
+    supp_full,
+    data.frame(
+      match_id = c("m1", "m1"),
+      match_date = c("2026-09-12Z", "2026-09-12Z"),
+      player_id = c("sub1", "na1"),
+      player_name = c("Sub1", "Na1"),
+      team_id = c("th", "ta"),
+      team_name = c("Home", "Away"),
+      team_position = c("home", "away"),
+      position = c("Forward", "Midfielder"),
+      is_starter = c(FALSE, NA),
+      sub_on_minute = c(70, 0),
+      team_kit_json = c("x", "y"),
+      stringsAsFactors = FALSE
+    )
+  )
+  pq_mixed <- tempfile(fileext = ".parquet")
+  on.exit(unlink(pq_mixed), add = TRUE)
+  arrow::write_parquet(supp_mixed, pq_mixed)
+  from_null <- panna:::supplement_played_lineups(NULL, "m1", pq_mixed)
+  expect_equal(nrow(from_null), 4L)
+  expect_true(all(from_null$is_starter))
 })
 
 
@@ -674,4 +699,9 @@ test_that("step 02 and 02b scripts supplement played lineups from opta_lineups.p
   src02b <- paste(readLines(step02b, warn = FALSE), collapse = "\n")
   expect_true(grepl("supplement_played_lineups\\(", src02))
   expect_true(grepl("supplement_played_lineups\\(", src02b))
+  # Step 02b must defer lineup loading until after .estimate_prematch_skills_batch()
+  # so lineups + Arrow buffers do not stack with the skills batch peak on 16 GB runners.
+  pos_batch <- regexpr("\\.estimate_prematch_skills_batch\\(", src02b)
+  pos_lu <- regexpr("supplement_played_lineups\\(", src02b)
+  expect_true(pos_batch > 0L && pos_lu > pos_batch)
 })

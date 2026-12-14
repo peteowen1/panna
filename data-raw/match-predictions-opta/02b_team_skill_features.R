@@ -63,68 +63,6 @@ decay_params <- if (file.exists(decay_params_path)) readRDS(decay_params_path) e
 played <- fixture_results[fixture_results$match_status == "Played", ]
 upcoming <- fixture_results[fixture_results$match_status != "Played", ]
 
-# Load lineups
-rapm_cache <- file.path("data-raw", "cache-opta", "01_raw_data.rds")
-played_opta_lu_path <- file.path(opta_data_dir(), "opta_lineups.parquet")
-if (file.exists(rapm_cache)) {
-  message("  Loading lineups from RAPM cache...")
-  raw_data <- readRDS(rapm_cache)
-  lineups <- raw_data$lineups
-  rm(raw_data); gc(verbose = FALSE)
-} else if (file.exists(played_opta_lu_path)) {
-  message("  Loading played lineups directly from opta_lineups.parquet (single pass)...")
-  lineups <- supplement_played_lineups(NULL, played$match_id, played_opta_lu_path)
-  if (nrow(lineups) > 0L && !"league" %in% names(lineups)) {
-    lineups$league <- played$league[match(as.character(lineups$match_id), as.character(played$match_id))]
-  }
-  if (nrow(lineups) == 0) {
-    .degrade_loudly("No lineups loaded - model will train WITHOUT skill features.")
-    team_skill_features <- NULL
-    saveRDS(team_skill_features, output_path)
-    break
-  }
-} else {
-  # Legacy fallback: per-league Opta files
-  message("  Loading lineups from consolidated Opta data...")
-  leagues <- unique(played$league)
-  all_lineups <- list()
-  for (league in leagues) {
-    available_seasons <- tryCatch(list_opta_seasons(league, source = "local"), error = function(e) character(0))
-    for (season in available_seasons) {
-      tryCatch({
-        lu <- load_opta_lineups(league, season = season, source = "local")
-        if (!is.null(lu) && nrow(lu) > 0) {
-          lu$league <- league
-          lu$season <- season
-          all_lineups[[paste(league, season)]] <- lu
-        }
-      }, error = function(e) {
-        message(sprintf("  Warning: failed to load lineups for %s %s: %s", league, season, e$message))
-        NULL
-      })
-    }
-  }
-  lineups <- bind_rows(all_lineups)
-  if (nrow(lineups) == 0) {
-    .degrade_loudly("No lineups loaded - model will train WITHOUT skill features.")
-    team_skill_features <- NULL
-    saveRDS(team_skill_features, output_path)
-    break
-  }
-}
-
-# Supplement played matches absent from the RAPM cache (matches played after
-# 01_raw_data.rds was last built, or non-RAPM competitions) from opta_lineups.parquet
-if (file.exists(rapm_cache) && file.exists(played_opta_lu_path)) {
-  n_before_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
-  lineups <- supplement_played_lineups(lineups, played$match_id, played_opta_lu_path)
-  n_after_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
-  if (n_after_supp > n_before_supp) {
-    message(sprintf("  Supplemented played lineups from opta_lineups.parquet: +%d matches (%d -> %d / %d played)",
-                    n_after_supp - n_before_supp, n_before_supp, n_after_supp, nrow(played)))
-  }
-}
-
 message(sprintf("  Played matches: %d", nrow(played)))
 message(sprintf("  Match stats rows: %d", nrow(match_stats)))
 
@@ -192,6 +130,70 @@ if (length(batch_failed) > 0) {
   n_failed <- length(batch_failed)
   message(sprintf("    skills batch: %d date(s) failed: %s", n_failed,
                   paste(batch_failed, collapse = ", ")))
+}
+
+# Load lineups AFTER the skills batch completes: .estimate_prematch_skills_batch()
+# does not read lineups, so deferring this load keeps ~1.2 GB of lineups plus
+# Arrow's Parquet read buffers out of peak RAM during the batch pass.
+rapm_cache <- file.path("data-raw", "cache-opta", "01_raw_data.rds")
+played_opta_lu_path <- file.path(opta_data_dir(), "opta_lineups.parquet")
+if (file.exists(rapm_cache)) {
+  message("  Loading lineups from RAPM cache...")
+  raw_data <- readRDS(rapm_cache)
+  lineups <- raw_data$lineups
+  rm(raw_data); gc(verbose = FALSE)
+} else if (file.exists(played_opta_lu_path)) {
+  message("  Loading played lineups directly from opta_lineups.parquet (single pass)...")
+  lineups <- supplement_played_lineups(NULL, played$match_id, played_opta_lu_path)
+  if (nrow(lineups) > 0L && !"league" %in% names(lineups)) {
+    lineups$league <- played$league[match(as.character(lineups$match_id), as.character(played$match_id))]
+  }
+  if (nrow(lineups) == 0) {
+    .degrade_loudly("No lineups loaded - model will train WITHOUT skill features.")
+    team_skill_features <- NULL
+    saveRDS(team_skill_features, output_path)
+    break
+  }
+} else {
+  # Legacy fallback: per-league Opta files
+  message("  Loading lineups from consolidated Opta data...")
+  leagues <- unique(played$league)
+  all_lineups <- list()
+  for (league in leagues) {
+    available_seasons <- tryCatch(list_opta_seasons(league, source = "local"), error = function(e) character(0))
+    for (season in available_seasons) {
+      tryCatch({
+        lu <- load_opta_lineups(league, season = season, source = "local")
+        if (!is.null(lu) && nrow(lu) > 0) {
+          lu$league <- league
+          lu$season <- season
+          all_lineups[[paste(league, season)]] <- lu
+        }
+      }, error = function(e) {
+        message(sprintf("  Warning: failed to load lineups for %s %s: %s", league, season, e$message))
+        NULL
+      })
+    }
+  }
+  lineups <- bind_rows(all_lineups)
+  if (nrow(lineups) == 0) {
+    .degrade_loudly("No lineups loaded - model will train WITHOUT skill features.")
+    team_skill_features <- NULL
+    saveRDS(team_skill_features, output_path)
+    break
+  }
+}
+
+# Supplement played matches absent from the RAPM cache (matches played after
+# 01_raw_data.rds was last built, or non-RAPM competitions) from opta_lineups.parquet
+if (file.exists(rapm_cache) && file.exists(played_opta_lu_path)) {
+  n_before_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
+  lineups <- supplement_played_lineups(lineups, played$match_id, played_opta_lu_path)
+  n_after_supp <- length(unique(intersect(as.character(played$match_id), as.character(lineups$match_id))))
+  if (n_after_supp > n_before_supp) {
+    message(sprintf("  Supplemented played lineups from opta_lineups.parquet: +%d matches (%d -> %d / %d played)",
+                    n_after_supp - n_before_supp, n_before_supp, n_after_supp, nrow(played)))
+  }
 }
 
 # Pre-filter match_stats to upcoming players and free the 2.5M-row table before

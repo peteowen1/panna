@@ -2614,3 +2614,32 @@ test_that("an as_of run rejects a checkpoint missing the position state", {
   expect_match(panna:::.psr_checkpoint_reject_reason(cp, .psr_test_fingerprint(), 20L),
                "as_of")
 })
+
+test_that(".estimate_prematch_skills_batch preserves caller data.table and handles >20 rate stats", {
+  ms <- data.table::as.data.table(make_asof_test_data(n_weeks = 12))
+  # Reverse row order and inject NAs to verify no in-place mutation of caller input
+  ms <- ms[rev(seq_len(nrow(ms)))]
+  for (k in seq_len(25L)) {
+    col <- sprintf("extra_%02d_p90", k)
+    v <- rep(0.1 * k, nrow(ms))
+    v[c(1L, 5L)] <- NA_real_
+    ms[, (col) := v]
+  }
+  ms_snap <- data.table::copy(ms)
+  dp <- make_asof_params(ms)
+  dp$prior_centers <- NULL
+  ref <- as.Date(c("2024-02-15", "2024-03-15"))
+
+  got <- panna:::.estimate_prematch_skills_batch(
+    ms, ref_dates = ref, decay_params = dp, as_of = TRUE, verbose = FALSE
+  )
+  # Caller's data.table must be completely untouched (row order, NAs, columns)
+  expect_identical(ms, ms_snap)
+  # Multi-block rate stats (>20 cols) must match single-date estimate_player_skills()
+  for (d in names(got)) {
+    single <- estimate_player_skills(ms, decay_params = dp, target_date = as.Date(d))
+    b <- got[[d]][order(player_id)]
+    s <- single[order(player_id)]
+    expect_equal(b$extra_25_p90, s$extra_25_p90, tolerance = 1e-12)
+  }
+})

@@ -166,3 +166,42 @@ test_that("build_cup_pairwise_lookup aborts on zero league-phase rows", {
                                "UEL", "2025-2026", as_of = fx$as_of, verbose = FALSE),
     "no league-phase rows")
 })
+
+test_that("build_cup_pairwise_lookup resolves creative *_diff features (next_cup4_diff etc.)", {
+  fx <- .cup_fixture()
+  creative_bases <- c("next_cup4", "rest_days", "short_rest", "m14",
+                      "fin_luck", "gk_luck", "promoted", "stakes",
+                      "dead", "rel_fight")
+  md <- fx$match_dataset
+  for (b in creative_bases) {
+    md[[paste0("home_", b)]] <- 0.2
+    md[[paste0("away_", b)]] <- 0.1
+    md[[paste0(b, "_diff")]] <- 0.1
+  }
+  extra_cols <- c(paste0("home_", creative_bases),
+                  paste0("away_", creative_bases),
+                  paste0(creative_bases, "_diff"))
+  fcols <- c(fx$goals_models$feature_cols, extra_cols)
+  tr <- md[seq_len(nrow(md)), ]
+  X_tr <- as.matrix(tr[, fcols, drop = FALSE])
+  m_h <- xgboost::xgb.train(
+    list(objective = "count:poisson", max_depth = 2, eta = 0.3, verbosity = 0),
+    xgboost::xgb.DMatrix(X_tr, label = pmax(0.5, 5 + 3 * tr$home_field)),
+    nrounds = 10, verbose = 0)
+  m_a <- xgboost::xgb.train(
+    list(objective = "count:poisson", max_depth = 2, eta = 0.3, verbosity = 0),
+    xgboost::xgb.DMatrix(X_tr, label = rep(1.2, nrow(tr))),
+    nrounds = 10, verbose = 0)
+  aug_cols <- c(fcols, "pred_home_goals", "pred_away_goals", "pred_goal_diff", "pred_total_goals")
+  X_aug <- cbind(X_tr, pred_home_goals = 2, pred_away_goals = 1, pred_goal_diff = 1, pred_total_goals = 3)
+  m_o <- xgboost::xgb.train(
+    list(objective = "multi:softprob", num_class = 3, max_depth = 2, eta = 0.3, verbosity = 0),
+    xgboost::xgb.DMatrix(X_aug, label = rep(0:2, length.out = nrow(tr))),
+    nrounds = 10, verbose = 0)
+  gm <- list(feature_cols = fcols, pooled = list(home = list(model = m_h), away = list(model = m_a)))
+  om <- list(augmented_features = aug_cols, pooled = list(model = list(model = m_o)))
+
+  lk <- build_cup_pairwise_lookup(md, gm, om, "UCL", "2025-2026", as_of = fx$as_of, verbose = FALSE)
+  expect_equal(nrow(lk$probs), choose(lk$n_teams, 2))
+  expect_true(all(is.finite(c(lk$probs$leg1_pH, lk$probs$leg1_pD, lk$probs$leg1_pA))))
+})

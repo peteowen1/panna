@@ -132,16 +132,29 @@ supplement_played_lineups <- function(lineups, played_match_ids, supplement_line
     if (!file.exists(supplement_lineups) || !requireNamespace("arrow", quietly = TRUE)) {
       return(if (is.null(lineups)) data.frame() else as.data.frame(lineups))
     }
-    schema_cols <- tryCatch(
-      arrow::open_dataset(supplement_lineups)$schema$names,
-      error = function(e) NULL
-    )
+    on.exit(tryCatch(arrow::default_memory_pool()$ReleaseUnused(), error = function(e) NULL),
+            add = TRUE)
+    ds <- tryCatch(arrow::open_dataset(supplement_lineups), error = function(e) NULL)
+    schema_cols <- if (!is.null(ds)) ds$schema$names else NULL
     sel_cols <- if (!is.null(schema_cols)) intersect(want_cols, schema_cols) else NULL
-    supp_df <- if (!is.null(sel_cols) && length(sel_cols) > 0L) {
-      as.data.frame(arrow::read_parquet(supplement_lineups, col_select = sel_cols))
-    } else {
-      as.data.frame(arrow::read_parquet(supplement_lineups))
+    # Push starter filter into Arrow C++ when possible so bench/sub rows (~50% of
+    # the 9.5M-row opta_lineups.parquet) are never materialized in R.
+    if (!is.null(ds) && !is.null(sel_cols) && "is_starter" %in% sel_cols &&
+        inherits(ds$schema$GetFieldByName("is_starter")$type, "Boolean")) {
+      supp_df <- tryCatch({
+        q <- dplyr::select(ds, dplyr::all_of(sel_cols))
+        q <- dplyr::filter(q, .data$is_starter == TRUE)
+        as.data.frame(dplyr::collect(q))
+      }, error = function(e) NULL)
     }
+    if (is.null(supp_df)) {
+      supp_df <- if (!is.null(sel_cols) && length(sel_cols) > 0L) {
+        as.data.frame(arrow::read_parquet(supplement_lineups, col_select = sel_cols))
+      } else {
+        as.data.frame(arrow::read_parquet(supplement_lineups))
+      }
+    }
+    rm(ds)
   } else if (is.data.frame(supplement_lineups)) {
     keep <- intersect(want_cols, names(supplement_lineups))
     supp_df <- as.data.frame(supplement_lineups)[, keep, drop = FALSE]
@@ -153,7 +166,8 @@ supplement_played_lineups <- function(lineups, played_match_ids, supplement_line
     return(if (is.null(lineups)) data.frame() else as.data.frame(lineups))
   }
 
-  supp_dt <- data.table::as.data.table(supp_df)
+  supp_dt <- data.table::setDT(supp_df)
+  rm(supp_df)
   supp_mid <- as.character(supp_dt[["match_id"]])
   keep_row <- supp_mid %in% missing_ids
   if ("is_starter" %in% names(supp_dt)) {
@@ -164,6 +178,7 @@ supplement_played_lineups <- function(lineups, played_match_ids, supplement_line
     keep_row <- keep_row & (is.na(som) | som <= 0)
   }
   supp_dt <- supp_dt[keep_row]
+  rm(supp_mid, keep_row)
   if (nrow(supp_dt) == 0L) {
     return(if (is.null(lineups)) data.frame() else as.data.frame(lineups))
   }
