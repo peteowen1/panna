@@ -248,63 +248,114 @@ add_match_motivation_features <- function(matches, join = TRUE) {
   valid_ls <- meta_ls[n_teams >= 10L & tot_g >= 18L]
 
   st_parts <- vector("list", nrow(valid_ls))
-  for (idx_ls in seq_len(nrow(valid_ls))) {
-    lg <- valid_ls$league[idx_ls]
-    ss <- valid_ls$season[idx_ls]
-    nt <- valid_ls$n_teams[idx_ls]
-    tot_g <- valid_ls$tot_g[idx_ls]
-    s_dt <- lg_rows[league == lg & season == ss]
-    if (nrow(s_dt) == 0L) next
+  if (nrow(valid_ls) > 0L) {
+    ls_key_valid <- paste(valid_ls$league, valid_ls$season, sep = "\r")
+    lg_key <- paste(lg_rows$league, lg_rows$season, sep = "\r")
+    keep_idx <- which(lg_key %chin% ls_key_valid)
+    ls_splits <- split(keep_idx, lg_key[keep_idx])
 
-    rel_pos <- max(nt - 3L, 1L)
-    eur_pos <- min(4L, nt)
-    dts <- sort(unique(s_dt$match_date))
-    teams_u <- sort(unique(s_dt$team))
-    cur_pts <- stats::setNames(rep(0L, length(teams_u)), teams_u)
-    cur_gd  <- stats::setNames(rep(0L, length(teams_u)), teams_u)
-    cur_gp  <- stats::setNames(rep(0L, length(teams_u)), teams_u)
+    all_dates_int <- as.integer(lg_rows$match_date)
+    all_teams <- lg_rows$team
+    all_played <- lg_rows$played
+    all_pts <- lg_rows$pts
+    all_gd <- lg_rows$gd
 
-    day_out <- vector("list", length(dts))
-    for (i in seq_along(dts)) {
-      d <- dts[i]
-      tod <- s_dt[match_date == d]
-      ord <- order(-cur_pts, -cur_gd)
-      p_sorted <- cur_pts[ord]
-      pts_1st  <- p_sorted[1L]
-      pts_eur  <- p_sorted[eur_pos]
-      pts_rel  <- p_sorted[rel_pos]
-      pts_drop <- p_sorted[min(rel_pos + 1L, nt)]
+    for (idx_ls in seq_len(nrow(valid_ls))) {
+      lg <- valid_ls$league[idx_ls]
+      ss <- valid_ls$season[idx_ls]
+      nt <- valid_ls$n_teams[idx_ls]
+      tot_g <- valid_ls$tot_g[idx_ls]
+      rows_i <- ls_splits[[ls_key_valid[idx_ls]]]
+      if (is.null(rows_i) || !length(rows_i)) next
 
-      tms <- unique(tod$team)
-      gp_v  <- cur_gp[tms]
-      pts_v <- cur_pts[tms]
-      g_rem <- pmax(0L, tot_g - gp_v)
-      frac_done <- gp_v / max(tot_g, 1L)
-      max_rem <- pmax(3.0, 3.0 * g_rem)
-      d_title <- pmax(0.0, pts_1st - pts_v) / max_rem
-      d_eur   <- abs(pts_v - pts_eur) / max_rem
-      d_rel   <- abs(pts_v - 0.5 * (pts_rel + pts_drop)) / max_rem
-      min_dist <- pmin(d_title, d_eur, d_rel)
-      late_w  <- pmax(0.0, (frac_done - 0.65) / 0.35)
-      urgency <- late_w * exp(-2.5 * min_dist)
-      is_dead <- as.numeric(frac_done >= 0.75 & min_dist >= 0.55)
-      is_rel_fight <- as.numeric(frac_done >= 0.70 & d_rel <= 0.35)
+      rel_pos <- max(nt - 3L, 1L)
+      eur_pos <- min(4L, nt)
+      rel_pos1 <- min(rel_pos + 1L, nt)
+      inv_tot_g <- 1.0 / max(tot_g, 1L)
 
-      day_out[[i]] <- data.table::data.table(
-        league = lg, season = ss, match_date = d, team = tms,
-        stakes_urg = urgency, is_dead = is_dead, is_rel_fight = is_rel_fight
-      )
-      tod_pl <- tod[played == TRUE]
-      if (nrow(tod_pl) > 0L) {
-        for (r in seq_len(nrow(tod_pl))) {
-          tm_k <- tod_pl$team[r]
-          cur_pts[tm_k] <- cur_pts[tm_k] + tod_pl$pts[r]
-          cur_gd[tm_k]  <- cur_gd[tm_k]  + tod_pl$gd[r]
-          cur_gp[tm_k]  <- cur_gp[tm_k]  + 1L
+      s_dates <- all_dates_int[rows_i]
+      s_teams <- all_teams[rows_i]
+      s_played <- all_played[rows_i]
+      s_pts <- all_pts[rows_i]
+      s_gd <- all_gd[rows_i]
+
+      teams_u <- sort(unique(s_teams))
+      t_idx <- match(s_teams, teams_u)
+      cur_pts <- integer(nt)
+      cur_gd  <- integer(nt)
+      cur_gp  <- integer(nt)
+
+      # s_dates is already sorted ascending (lg_rows sorted by league, season, match_date)
+      rl <- rle(s_dates)
+      day_ends <- cumsum(rl$lengths)
+      day_starts <- day_ends - rl$lengths + 1L
+      n_days <- length(rl$values)
+
+      max_out <- length(rows_i)
+      out_date <- integer(max_out)
+      out_tidx <- integer(max_out)
+      out_urg  <- numeric(max_out)
+      out_dead <- numeric(max_out)
+      out_rel  <- numeric(max_out)
+      pos <- 0L
+
+      for (i in seq_len(n_days)) {
+        a <- day_starts[i]
+        b <- day_ends[i]
+        d_val <- rl$values[i]
+
+        ord <- order(-cur_pts, -cur_gd)
+        p_sorted <- cur_pts[ord]
+        pts_1st  <- p_sorted[1L]
+        pts_eur  <- p_sorted[eur_pos]
+        pts_rel  <- p_sorted[rel_pos]
+        pts_drop <- p_sorted[rel_pos1]
+        mid_rel  <- 0.5 * (pts_rel + pts_drop)
+
+        ti_day <- unique(t_idx[a:b])
+        k_n <- length(ti_day)
+        gp_v  <- cur_gp[ti_day]
+        pts_v <- cur_pts[ti_day]
+        g_rem <- pmax(0L, tot_g - gp_v)
+        frac_done <- gp_v * inv_tot_g
+        max_rem <- pmax(3.0, 3.0 * g_rem)
+        d_title <- pmax(0.0, pts_1st - pts_v) / max_rem
+        d_eur   <- abs(pts_v - pts_eur) / max_rem
+        d_rel   <- abs(pts_v - mid_rel) / max_rem
+        min_dist <- pmin(d_title, d_eur, d_rel)
+        late_w  <- pmax(0.0, (frac_done - 0.65) / 0.35)
+
+        rng <- (pos + 1L):(pos + k_n)
+        out_date[rng] <- d_val
+        out_tidx[rng] <- ti_day
+        out_urg[rng]  <- late_w * exp(-2.5 * min_dist)
+        out_dead[rng] <- as.numeric(frac_done >= 0.75 & min_dist >= 0.55)
+        out_rel[rng]  <- as.numeric(frac_done >= 0.70 & d_rel <= 0.35)
+        pos <- pos + k_n
+
+        for (r in a:b) {
+          if (s_played[r]) {
+            tm_k <- t_idx[r]
+            cur_pts[tm_k] <- cur_pts[tm_k] + s_pts[r]
+            cur_gd[tm_k]  <- cur_gd[tm_k]  + s_gd[r]
+            cur_gp[tm_k]  <- cur_gp[tm_k]  + 1L
+          }
         }
       }
+
+      if (pos > 0L) {
+        s_rng <- seq_len(pos)
+        st_parts[[idx_ls]] <- data.table::data.table(
+          league = rep(lg, pos),
+          season = rep(ss, pos),
+          match_date = as.Date(out_date[s_rng], origin = "1970-01-01"),
+          team = teams_u[out_tidx[s_rng]],
+          stakes_urg = out_urg[s_rng],
+          is_dead = out_dead[s_rng],
+          is_rel_fight = out_rel[s_rng]
+        )
+      }
     }
-    st_parts[[idx_ls]] <- data.table::rbindlist(day_out)
   }
 
   st_all <- data.table::rbindlist(st_parts)
@@ -446,19 +497,23 @@ add_match_lookahead_features <- function(matches,
   a_next <- numeric(nrow(m_dt))
   if (nrow(cup_m) > 0L) {
     cup_tm <- unique(data.table::rbindlist(list(
-      cup_m[, .(team = home_team, cup_date = match_date)],
-      cup_m[, .(team = away_team, cup_date = match_date)]
+      cup_m[, .(team = home_team, cup_date = as.integer(match_date))],
+      cup_m[, .(team = away_team, cup_date = as.integer(match_date))]
     )))
-    sp <- split(as.integer(cup_tm$cup_date), cup_tm$team)
+    cup_tm[, cup_date_val := cup_date]
+    data.table::setkeyv(cup_tm, c("team", "cup_date"))
     d_int <- as.integer(m_dt$match_date)
     w_int <- as.integer(window_days)
-    for (i in seq_len(nrow(m_dt))) {
-      if (is_cup[i] || is.na(d_int[i])) next
-      di <- d_int[i]
-      ch <- sp[[m_dt$home_team[i]]]
-      if (!is.null(ch) && any(ch > di & ch <= di + w_int)) h_next[i] <- 1.0
-      ca <- sp[[m_dt$away_team[i]]]
-      if (!is.null(ca) && any(ca > di & ca <= di + w_int)) a_next[i] <- 1.0
+    cand <- which(!is_cup & !is.na(d_int))
+    if (length(cand) > 0L) {
+      # Smallest cup_date >= di + 1 (i.e. > di) per team via NOCB rolling join
+      q_h <- data.table::data.table(team = m_dt$home_team[cand], cup_date = d_int[cand] + 1L)
+      res_h <- cup_tm[q_h, on = .(team, cup_date), roll = -Inf]$cup_date_val
+      h_next[cand] <- as.numeric(!is.na(res_h) & res_h <= d_int[cand] + w_int)
+
+      q_a <- data.table::data.table(team = m_dt$away_team[cand], cup_date = d_int[cand] + 1L)
+      res_a <- cup_tm[q_a, on = .(team, cup_date), roll = -Inf]$cup_date_val
+      a_next[cand] <- as.numeric(!is.na(res_a) & res_a <= d_int[cand] + w_int)
     }
   }
 

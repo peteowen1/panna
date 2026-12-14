@@ -299,33 +299,27 @@ list_opta_seasons <- function(league, source = c("catalog", "remote", "local")) 
 
     # Also query the consolidated parquets for season values not yet
     # materialized as per-season files (typical after `pb_download_opta()`
-    # of just the consolidated parquet).
-    for (tbl in c("lineups", "fixtures", "player_stats", "events")) {
-      consolidated <- file.path(base, sprintf("opta_%s.parquet", tbl))
-      if (file.exists(consolidated)) {
-        # .with_duckdb()'s on.exit is scoped to its OWN call frame, so it
-        # disconnects when this call returns -- not at this enclosing
-        # function's return -- and is therefore safe to call once per loop
-        # iteration without stacking up stale handles ("already closed"
-        # warnings on function return, which a bare on.exit() here would hit).
-        cons_seasons <- tryCatch({
-          .with_duckdb(function(conn_ls) {
-            path_q <- normalizePath(consolidated, winslash = "/", mustWork = TRUE)
-            # build_where_clause() escapes the value (a competition label with
-            # an apostrophe otherwise breaks the query); interpolating it
-            # directly bypassed that.
-            sql <- sprintf(
-              "SELECT DISTINCT season FROM '%s' %s AND season IS NOT NULL",
-              path_q,
-              build_where_clause(list(competition = opta_league))
-            )
-            rs <- DBI::dbGetQuery(conn_ls, sql)
-            as.character(rs$season)
-          })
-        }, error = function(e) character(0))
-        if (length(cons_seasons) > 0) {
-          seasons <- union(seasons, cons_seasons)
-        }
+    # of just the consolidated parquet). Share one DuckDB connection across all
+    # four tables instead of opening/closing four separate engines per league.
+    cons_files <- file.path(base, sprintf("opta_%s.parquet", c("lineups", "fixtures", "player_stats", "events")))
+    cons_files <- cons_files[file.exists(cons_files)]
+    if (length(cons_files) > 0L) {
+      where_sql <- build_where_clause(list(competition = opta_league))
+      cons_seasons <- tryCatch({
+        .with_duckdb(function(conn_ls) {
+          out_s <- character(0)
+          for (cf in cons_files) {
+            path_q <- normalizePath(cf, winslash = "/", mustWork = TRUE)
+            sql <- sprintf("SELECT DISTINCT season FROM '%s' %s AND season IS NOT NULL",
+                           path_q, where_sql)
+            rs <- tryCatch(DBI::dbGetQuery(conn_ls, sql), error = function(e) NULL)
+            if (!is.null(rs) && nrow(rs) > 0L) out_s <- union(out_s, as.character(rs$season))
+          }
+          out_s
+        })
+      }, error = function(e) character(0))
+      if (length(cons_seasons) > 0L) {
+        seasons <- union(seasons, cons_seasons)
       }
     }
 

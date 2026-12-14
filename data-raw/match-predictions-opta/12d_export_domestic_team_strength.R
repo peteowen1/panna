@@ -614,6 +614,7 @@ lu_all <- as.data.table(read_parquet(
   col_select = c("team_id", "team_name", "match_id", "match_date", "player_id",
                 "player_name", "position", "is_starter", "minutes_played",
                 "competition")))
+tryCatch(arrow::default_memory_pool()$ReleaseUnused(), error = function(e) NULL)
 data.table::setkey(lu_all, team_id)
 lu_known_ids <- unique(lu_all$team_id)
 lu_known_teams <- unique(lu_all$team_name)
@@ -641,16 +642,13 @@ sq_seasonal <- if (file.exists(sq_skill_path)) {
 sq_psr <- if (!is.null(sq_seasonal) && !is.null(sq_seasonal$seasonal_psr) &&
               nrow(sq_seasonal$seasonal_psr) > 0) {
   p <- as.data.table(sq_seasonal$seasonal_psr)
-  p[order(player_id, -season_end_year), .SD[1L], by = player_id, .SDcols = "psr"]
+  data.table::setorder(p, player_id, -season_end_year)
+  unique(p, by = "player_id")[, .(player_id, psr)]
 } else NULL
 
 sq_epr <- {
   ep <- file.path(opta_data_dir(), "opta_epr_weekly.parquet")
-  if (file.exists(ep)) {
-    e <- as.data.table(read_parquet(ep))
-    e[, snapshot_date := as.Date(snapshot_date)]
-    e[order(player_id, -snapshot_date), .SD[1L], by = player_id, .SDcols = "epr"]
-  } else NULL
+  if (file.exists(ep)) .load_latest_epr_per_player(ep) else NULL
 }
 
 sq_spmr <- {
@@ -825,7 +823,7 @@ strength <- strength[, .(
 data.table::setorder(strength, -tiento)
 
 out_path <- file.path(cache_dir, "team_strength.parquet")
-write_parquet(strength, out_path)
+write_parquet(strength, out_path, compression = "snappy")
 csv_path <- sub("\\.parquet$", ".csv", out_path)
 write.csv(strength, csv_path, row.names = FALSE)
 message(sprintf("  team_strength.parquet: %d teams (build_id=%s)", nrow(strength), .build_id_val))

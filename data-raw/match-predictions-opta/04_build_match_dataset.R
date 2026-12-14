@@ -140,23 +140,8 @@ if ("venue" %in% names(dataset) && any(!is.na(dataset$venue))) {
   message("  No venue column — weather features skipped (add venue data for weather-adjusted predictions)")
 }
 
-# 6b. Add Strictly-Causal Motivation & Cup-Sandwich Lookahead Features ----
-
-message("  Adding late-season motivation and European cup-sandwich lookahead features...")
-dataset <- tryCatch(
-  add_match_motivation_features(dataset, join = TRUE),
-  error = function(e) {
-    message(sprintf("  Motivation features skipped: %s", e$message))
-    dataset
-  }
-)
-dataset <- tryCatch(
-  add_match_lookahead_features(dataset, join = TRUE),
-  error = function(e) {
-    message(sprintf("  Lookahead features skipped: %s", e$message))
-    dataset
-  }
-)
+# 6b. Note: motivation & lookahead features are computed once in section 9b below
+# (previously computed both here and again in section 9b, overwriting the same columns).
 
 # 6c. Add Opta Open-Play xG, High-Line & Starting XI U23 Counts ----
 # Exploratory feature additions evaluated on the 2022-2026 tuning sample

@@ -295,20 +295,34 @@ wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
 #     (role "pool_def", defence), spread with the rest of the pool.
 # An own goal with no earlier action by the other side keeps the credit in the pool.
 .wpa_own_goal_setup <- function(pay, actions, share, relief = 0, verbose = TRUE) {
-  p <- data.table::as.data.table(pay)
+  p <- if (data.table::is.data.table(pay)) pay else data.table::as.data.table(pay)
   if ((share <= 0 && relief <= 0) || !"is_own_goal" %in% names(actions)) return(p)
-  a <- data.table::as.data.table(actions)
+  a <- if (data.table::is.data.table(actions)) actions else data.table::as.data.table(actions)
   og <- a[a$is_own_goal %in% TRUE]
   if (!nrow(og)) return(p)
+  og_mids <- unique(og$match_id)
+  a_og <- a[match_id %chin% og_mids & !is.na(player_id),
+            .(match_id, action_id, team_id, player_id, period_id)]
+  a_by_m <- split(a_og, a_og$match_id)
+  p_og_idx <- which(p$match_id %chin% og_mids)
+  p_by_ma <- if (length(p_og_idx)) {
+    split(p_og_idx, paste(p$match_id[p_og_idx], p$action_id[p_og_idx], sep = "\r"))
+  } else {
+    list()
+  }
   n_cred <- 0L; cred <- 0; n_rel <- 0L; rel <- 0; add <- list()
   for (i in seq_len(nrow(og))) {
     m <- og$match_id[i]; aid <- og$action_id[i]; tm <- og$team_id[i]; pl <- og$player_id[i]
+    ma_idx <- p_by_ma[[paste(m, aid, sep = "\r")]]
+    if (!length(ma_idx)) next
     if (share > 0) {
       # Same half only: a first-half player is not "the player before" a second-half own goal.
-      prior <- a[a$match_id == m & a$action_id < aid & a$team_id != tm & !is.na(a$player_id) &
-                   a$period_id == og$period_id[i]]
-      pool <- which(p$match_id == m & p$action_id == aid & p$role == "pool_def" & p$team_id != tm)
-      if (nrow(prior) && length(pool)) {
+      am <- a_by_m[[m]]
+      prior <- if (!is.null(am)) {
+        am[action_id < aid & team_id != tm & period_id == og$period_id[i]]
+      } else NULL
+      pool <- ma_idx[p$role[ma_idx] == "pool_def" & p$team_id[ma_idx] != tm]
+      if (!is.null(prior) && nrow(prior) && length(pool)) {
         who <- prior[which.max(prior$action_id)]
         new <- data.table::copy(p[pool])
         new[, `:=`(player_id = who$player_id, role = "own_goal_setup", entry = "offence",
@@ -319,8 +333,7 @@ wpa_build_ledger <- function(actions, wp_actions, fixtures, lineups, adj = NULL,
       }
     }
     if (relief > 0 && !is.na(pl)) {
-      mine <- which(p$match_id == m & p$action_id == aid & p$team_id == tm & p$player_id %in% pl &
-                      p$value_own < 0)
+      mine <- ma_idx[p$team_id[ma_idx] == tm & (p$player_id[ma_idx] %in% pl) & p$value_own[ma_idx] < 0]
       if (length(mine)) {
         new <- data.table::copy(p[mine])
         new[, `:=`(player_id = NA_character_, role = "pool_def", entry = "defence",

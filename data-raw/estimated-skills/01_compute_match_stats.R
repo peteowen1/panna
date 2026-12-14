@@ -131,6 +131,26 @@ if (use_rapm_cache) {
 if (!use_rapm_cache) {
   message("\n=== Loading Opta Data and Computing Match-Level Stats ===\n")
 
+  # Consolidated-parquet fast-path: reuse ONE DuckDB connection per run and read
+  # one league at a time (36 queries instead of 718 separate DuckDB connections),
+  # projecting only the 3 lineup columns needed for minsPlayed gap-filling.
+  # Keeps peak RAM flat (one league at a time, spilled per league-season) and
+  # falls back to load_opta_stats()/load_opta_lineups() for any season absent
+  # from the consolidated files (e.g. local per-season parquets).
+  .base_opta_dir <- tryCatch(opta_data_dir(), error = function(e) NULL)
+  .pq_ps <- if (!is.null(.base_opta_dir)) file.path(.base_opta_dir, "opta_player_stats.parquet") else ""
+  .pq_lu <- if (!is.null(.base_opta_dir)) file.path(.base_opta_dir, "opta_lineups.parquet") else ""
+  .use_cons_step01 <- !is.null(.base_opta_dir) && file.exists(.pq_ps) &&
+    identical(load_opta_stats, panna::load_opta_stats) &&
+    identical(load_opta_lineups, panna::load_opta_lineups)
+  .cons_conn <- if (.use_cons_step01) DBI::dbConnect(duckdb::duckdb()) else NULL
+  if (!is.null(.cons_conn)) {
+    on.exit(tryCatch(DBI::dbDisconnect(.cons_conn, shutdown = TRUE), error = function(e) NULL),
+            add = TRUE)
+    .pq_ps_norm <- normalizePath(.pq_ps, winslash = "/", mustWork = TRUE)
+    .pq_lu_norm <- if (file.exists(.pq_lu)) normalizePath(.pq_lu, winslash = "/", mustWork = TRUE) else NULL
+  }
+
   for (league in leagues) {
     available_seasons <- tryCatch(list_opta_seasons(league), error = function(e) character(0))
 
@@ -144,6 +164,43 @@ if (!use_rapm_cache) {
 
     message(sprintf("\n--- %s: %d seasons ---", league, length(available_seasons)))
 
+    # Fetch all requested seasons for this league in one query against consolidated parquet
+    lg_stats_by_s <- NULL
+    lg_lu_by_s <- NULL
+    if (!is.null(.cons_conn) && length(available_seasons) > 0L) {
+      opta_lg <- to_opta_league(league)
+      s_in_sql <- paste(sprintf("'%s'", gsub("'", "''", available_seasons, fixed = TRUE)), collapse = ", ")
+      lg_where <- sprintf("competition = '%s' AND season IN (%s)",
+                          gsub("'", "''", opta_lg, fixed = TRUE), s_in_sql)
+      lg_df <- tryCatch(
+        DBI::dbGetQuery(.cons_conn, sprintf("SELECT * FROM '%s' WHERE %s", .pq_ps_norm, lg_where)),
+        error = function(e) NULL
+      )
+      if (!is.null(lg_df) && nrow(lg_df) > 0L) {
+        lg_stats_by_s <- split(lg_df, lg_df$season)
+        # Only query lineups (3 columns!) if any season in this league lacks minsPlayed
+        needs_lu_s <- names(lg_stats_by_s)[vapply(lg_stats_by_s, function(d) {
+          !"minsPlayed" %in% names(d) || anyNA(d$minsPlayed)
+        }, logical(1))]
+        if (length(needs_lu_s) > 0L && !is.null(.pq_lu_norm)) {
+          lu_s_in <- paste(sprintf("'%s'", gsub("'", "''", needs_lu_s, fixed = TRUE)), collapse = ", ")
+          lu_df <- tryCatch(
+            DBI::dbGetQuery(.cons_conn, sprintf(
+              paste0("SELECT season, match_id, player_id, minutes_played FROM '%s' ",
+                     "WHERE competition = '%s' AND season IN (%s) ",
+                     "AND minutes_played IS NOT NULL AND player_id IS NOT NULL AND match_id IS NOT NULL"),
+              .pq_lu_norm, gsub("'", "''", opta_lg, fixed = TRUE), lu_s_in
+            )),
+            error = function(e) NULL
+          )
+          if (!is.null(lu_df) && nrow(lu_df) > 0L) {
+            lg_lu_by_s <- split(lu_df, lu_df$season)
+          }
+        }
+      }
+      rm(lg_df)
+    }
+
     for (season in available_seasons) {
       label <- paste(league, season)
 
@@ -152,7 +209,11 @@ if (!use_rapm_cache) {
       if (n_attempted %% 20L == 0L) .os_mem(sprintf("after %d league-seasons", n_attempted))
 
       tryCatch({
-        stats <- load_opta_stats(league, season = season, source = "local")
+        stats <- if (!is.null(lg_stats_by_s) && !is.null(lg_stats_by_s[[season]])) {
+          lg_stats_by_s[[season]]
+        } else {
+          load_opta_stats(league, season = season, source = "local")
+        }
 
         if (is.null(stats) || nrow(stats) == 0) {
           message(sprintf("  Skipping %s: no data", label))
@@ -169,8 +230,16 @@ if (!use_rapm_cache) {
         if (!"minsPlayed" %in% names(stats)) stats$minsPlayed <- NA_real_
         if (anyNA(stats$minsPlayed)) {
           lu_err <- NULL
-          lu <- tryCatch(load_opta_lineups(league, season = season, source = "local"),
-                         error = function(e) { lu_err <<- conditionMessage(e); NULL })
+          lu <- if (!is.null(lg_lu_by_s) && !is.null(lg_lu_by_s[[season]])) {
+            lg_lu_by_s[[season]]
+          } else {
+            tryCatch(
+              load_opta_lineups(league, season = season,
+                                columns = c("match_id", "player_id", "minutes_played"),
+                                source = "local"),
+              error = function(e) { lu_err <<- conditionMessage(e); NULL }
+            )
+          }
           if (!is.null(lu) && nrow(lu) > 0 && "minutes_played" %in% names(lu)) {
             lu <- unique(data.table::as.data.table(lu)[!is.na(minutes_played) & !is.na(player_id) & !is.na(match_id),
                            .(match_id, player_id, lu_minutes = as.numeric(minutes_played))],
@@ -182,7 +251,6 @@ if (!use_rapm_cache) {
             n_filled <- n_na - sum(is.na(stats$minsPlayed))
             if (n_filled > 0) message(sprintf("  %s: filled minsPlayed for %d of %d rows from lineups",
                                               label, n_filled, n_na))
-            stats <- as.data.frame(stats)
           } else {
             message(sprintf("  %s: %d rows lack minsPlayed and no lineup minutes to fill them%s",
                             label, sum(is.na(stats$minsPlayed)),
@@ -207,6 +275,11 @@ if (!use_rapm_cache) {
       }
       piece <- NULL
     }
+    rm(lg_stats_by_s, lg_lu_by_s)
+  }
+  if (!is.null(.cons_conn)) {
+    tryCatch(DBI::dbDisconnect(.cons_conn, shutdown = TRUE), error = function(e) NULL)
+    .cons_conn <- NULL
   }
 }
 

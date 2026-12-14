@@ -108,7 +108,7 @@ wc_pred <- wc_pred[, .(
   record
 )]
 setorder(wc_pred, match_date, group, na.last = TRUE)
-write_parquet(wc_pred, file.path(cache_dir, "wc2026_predictions.parquet"))
+write_parquet(wc_pred, file.path(cache_dir, "wc2026_predictions.parquet"), compression = "snappy")
 message(sprintf("  wc2026_predictions.parquet: %d fixtures", nrow(wc_pred)))
 
 # 2b. Every World Cup, for as-at replay of past tournaments ----
@@ -164,7 +164,7 @@ hist_pred <- hist_pred[, .(
   record
 )]
 setorder(hist_pred, season, match_date)
-write_parquet(hist_pred, file.path(cache_dir, "wc_history_predictions.parquet"))
+write_parquet(hist_pred, file.path(cache_dir, "wc_history_predictions.parquet"), compression = "snappy")
 message(sprintf("  wc_history_predictions.parquet: %d fixtures across %d tournament(s): %s",
                 nrow(hist_pred), uniqueN(hist_pred$season),
                 paste(sort(unique(hist_pred$season)), collapse = ", ")))
@@ -222,7 +222,7 @@ if (.wc11_available) {
   sim_cols <- intersect(c("team", "group", "p_R32", "p_R16", "p_QF", "p_SF", "p_final", "p_champ"), names(sim))
   sim <- sim[, ..sim_cols]
   setorder(sim, -p_champ)
-  write_parquet(sim, file.path(cache_dir, "wc2026_simulation.parquet"))
+  write_parquet(sim, file.path(cache_dir, "wc2026_simulation.parquet"), compression = "snappy")
   message(sprintf("  wc2026_simulation.parquet: %d teams", nrow(sim)))
 
   # 4. Group-stage finish probabilities ----
@@ -234,7 +234,7 @@ if (.wc11_available) {
                  win_group = pos1, runner_up = pos2, third = pos3, fourth = pos4,
                  advance)]
   setorder(grp, group, -win_group)
-  write_parquet(grp, file.path(cache_dir, "wc2026_groups.parquet"))
+  write_parquet(grp, file.path(cache_dir, "wc2026_groups.parquet"), compression = "snappy")
   message(sprintf("  wc2026_groups.parquet: %d team-rows", nrow(grp)))
 
   # 5. Squad player ratings + team strength ----
@@ -317,16 +317,13 @@ if (.wc11_available) {
 
   sq_psr <- if (!is.null(sq_seasonal$seasonal_psr) && nrow(sq_seasonal$seasonal_psr) > 0) {
     p <- as.data.table(sq_seasonal$seasonal_psr)
-    p[order(player_id, -season_end_year), .SD[1L], by = player_id, .SDcols = "psr"]
+    data.table::setorder(p, player_id, -season_end_year)
+    unique(p, by = "player_id")[, .(player_id, psr)]
   } else NULL
 
   sq_epr <- {
     ep <- file.path(opta_data_dir(), "opta_epr_weekly.parquet")
-    if (file.exists(ep)) {
-      e <- as.data.table(read_parquet(ep))
-      e[, snapshot_date := as.Date(snapshot_date)]
-      e[order(player_id, -snapshot_date), .SD[1L], by = player_id, .SDcols = "epr"]
-    } else NULL
+    if (file.exists(ep)) .load_latest_epr_per_player(ep) else NULL
   }
 
   # SPMR joined 2026-09-15: the blog's Piero blend took SPMR at weight 0.20
@@ -439,7 +436,7 @@ if (.wc11_available) {
   strength[, rank_tiento := frank(-tiento, ties.method = "min")]
 
   setorder(strength, -p_champ)
-  write_parquet(strength, file.path(cache_dir, "wc2026_team_strength.parquet"))
+  write_parquet(strength, file.path(cache_dir, "wc2026_team_strength.parquet"), compression = "snappy")
   message(sprintf("  wc2026_team_strength.parquet: %d teams (panna/offense/defense/epr/psr = squad minutes-weighted; elo/bt/p_champ + tiento)",
                   nrow(strength)))
 
@@ -513,7 +510,7 @@ if (.wc11_available) {
                            "panna", "offense", "defense", "epr", "psr", "spmr",
                            "total_minutes"))
   setorder(squad_out, team, -expected_minutes_norm)
-  write_parquet(squad_out, file.path(cache_dir, "wc2026_squads.parquet"))
+  write_parquet(squad_out, file.path(cache_dir, "wc2026_squads.parquet"), compression = "snappy")
   message(sprintf("  wc2026_squads.parquet: %d players across %d squads (%d with panna ratings)",
                   nrow(squad_out), uniqueN(squad_out$team), sum(!is.na(squad_out$panna))))
 } else {
@@ -573,7 +570,7 @@ for (p in wc_parquets) {
   # wc2026_simulation.parquet with mmap = FALSE.
   dt <- as.data.table(read_parquet(pp, mmap = FALSE))
   dt[, build_id := .build_id_val]
-  write_parquet(dt, pp)
+  write_parquet(dt, pp, compression = "snappy")
   cp <- sub("\\.parquet$", ".csv", pp)
   write.csv(dt, cp, row.names = FALSE)
 }

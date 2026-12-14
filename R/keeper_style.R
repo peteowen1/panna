@@ -124,8 +124,13 @@ fit_keeper_style_asof <- function(match_stats, stats = .keeper_style_stats(),
   if (length(miss)) cli::cli_abort("match_stats is missing {.field {miss}}.")
   stats <- intersect(stats, names(dt))
   if (!length(stats)) cli::cli_abort("None of the keeper style stats are in match_stats.")
-  yr <- if ("season_end_year" %in% names(dt)) as.integer(dt$season_end_year)
-        else as.integer(extract_season_end_year(dt$season))
+  yr <- if ("season_end_year" %in% names(dt)) {
+    as.integer(dt$season_end_year)
+  } else {
+    s_chr <- as.character(dt$season)
+    u_s <- unique(s_chr)
+    as.integer(extract_season_end_year(u_s))[match(s_chr, u_s)]
+  }
   is_gk <- .detect_gk_rows(dt)
   keep <- is_gk & !is.na(yr) & as.numeric(dt$total_minutes) >= min_minutes
   k <- data.table::data.table(player_id = as.character(dt$player_id[keep]),
@@ -245,50 +250,95 @@ fit_keeper_style_asof <- function(match_stats, stats = .keeper_style_stats(),
   if (!is.null(is_gk) && length(is_gk) != nrow(dt)) cli::cli_abort("{.arg is_gk} has {length(is_gk)} entries for {nrow(dt)} rows.",
                                                                     class = "panna_keeper_style_error")
   if (is.null(is_gk)) is_gk <- .detect_gk_rows(dt)
-  yr <- if ("season_end_year" %in% names(dt)) as.integer(dt$season_end_year)
-        else as.integer(extract_season_end_year(dt$season))
-  key <- paste(dt$team_id, yr)
+  n <- nrow(dt)
+  gk_idx <- which(is_gk)
+  n_gk <- length(gk_idx)
+
+  # Only goalkeeper rows (~7% of match_stats) ever receive a style adjustment or
+  # contribute to the in-season shift. Computing season years, dates, and string
+  # keys on gk_idx alone avoids ~20M wasted paste()/as.Date() allocations on
+  # outfield rows while producing identical per-row vectors.
+  yr <- rep(NA_integer_, n)
+  if (n_gk > 0L) {
+    yr_gk <- if ("season_end_year" %in% names(dt)) {
+      as.integer(dt$season_end_year[gk_idx])
+    } else {
+      s_gk <- as.character(dt$season[gk_idx])
+      u_s <- unique(s_gk)
+      as.integer(extract_season_end_year(u_s))[match(s_gk, u_s)]
+    }
+    yr[gk_idx] <- yr_gk
+  } else {
+    yr_gk <- integer(0)
+  }
+
   kfx <- attr(style, "keeper_effects")
   do_season <- is.finite(in_season_k)
   if (do_season) {
     miss <- setdiff(c("match_date", "player_id", "total_minutes"), names(dt))
     if (length(miss)) cli::cli_abort("The in-season keeper-style term needs {.field {miss}}; pass in_season_k = Inf to skip it.", class = "panna_keeper_style_error")
     if (is.null(kfx)) cli::cli_abort("style has no keeper effects; refit it with fit_keeper_style_asof().", class = "panna_keeper_style_error")
-    md <- as.numeric(as.Date(dt$match_date))
-    w <- as.numeric(dt$total_minutes) / 90; w[!is.finite(w)] <- 0
-    pkey <- paste(dt$player_id, yr)
+    if (n_gk > 0L) {
+      md_raw <- dt$match_date[gk_idx]
+      md_gk <- if (inherits(md_raw, "Date")) {
+        as.numeric(md_raw)
+      } else {
+        u_d <- unique(md_raw)
+        as.numeric(as.Date(u_d))[match(md_raw, u_d)]
+      }
+      w_gk <- as.numeric(dt$total_minutes[gk_idx]) / 90
+      w_gk[!is.finite(w_gk)] <- 0
+      pkey_gk <- paste(dt$player_id[gk_idx], yr_gk)
+    } else {
+      md_gk <- numeric(0); w_gk <- numeric(0); pkey_gk <- character(0)
+    }
   }
+  tid_gk <- if (n_gk > 0L) dt$team_id[gk_idx] else character(0)
+  key_gk <- if (n_gk > 0L) paste(tid_gk, yr_gk) else character(0)
+  ck_md_gk <- if (do_season && n_gk > 0L) paste(key_gk, md_gk) else character(0)
+
   out <- list()
   for (s in intersect(unique(style$stat), names(dt))) {
     st <- style[stat == s]
-    cstyle <- st$club_style[match(key, paste(st$team_id, st$season_end_year))]
     raw <- as.numeric(dt[[s]])
-    # A club new to the data (promoted from a tier we don't cover, or a cup
-    # side) has no as-of style: it counts as an average club (0) so the
-    # in-season term can still learn its habit from this season's matches
-    # (Pete, 2026-11-10; before, its keepers stayed raw all season). Only in
-    # seasons that have a fit: the first season in the data stays raw.
-    # A missing team_id is not a new club: paste() would pool every such row
-    # into one pseudo-club "NA <year>" (review, 2026-11-10).
-    new_club <- is_gk & is.na(cstyle) & is.finite(raw) & !is.na(dt$team_id) & !is.na(yr) &
-      yr %in% st$season_end_year
-    cstyle[new_club] <- 0
-    use <- is_gk & is.finite(cstyle) & is.finite(raw)
-    if (do_season && anyNA(md[use])) cli::cli_abort("{sum(is.na(md[use]))} keeper rows have no match_date; the in-season term would count them as earlier than every match.", class = "panna_keeper_style_error")
-    shift <- rep(0, length(raw))
+    cstyle <- rep(NA_real_, n)
+    new_club <- rep(FALSE, n)
+    use <- rep(FALSE, n)
+    shift <- numeric(n)
     day <- NULL
-    if (do_season && any(use)) {
-      kf <- kfx[stat == s]
-      keff <- kf$keeper_eff[match(pkey, paste(kf$player_id, kf$season_end_year))]
-      keff[!is.finite(keff)] <- 0
-      r <- raw - cstyle - keff
-      day <- .keeper_style_shift(key[use], md[use], w[use], r[use], in_season_k)
-      hit <- match(paste(key, md), paste(day$ck, day$md))
-      shift[use] <- day$shift[hit[use]]
+    if (n_gk > 0L) {
+      raw_gk <- raw[gk_idx]
+      cstyle_gk <- st$club_style[match(key_gk, paste(st$team_id, st$season_end_year))]
+      # A club new to the data (promoted from a tier we don't cover, or a cup
+      # side) has no as-of style: it counts as an average club (0) so the
+      # in-season term can still learn its habit from this season's matches
+      # (Pete, 2026-11-10; before, its keepers stayed raw all season). Only in
+      # seasons that have a fit: the first season in the data stays raw.
+      # A missing team_id is not a new club: paste() would pool every such row
+      # into one pseudo-club "NA <year>" (review, 2026-11-10).
+      new_club_gk <- is.na(cstyle_gk) & is.finite(raw_gk) & !is.na(tid_gk) & !is.na(yr_gk) &
+        yr_gk %in% st$season_end_year
+      cstyle_gk[new_club_gk] <- 0
+      use_gk <- is.finite(cstyle_gk) & is.finite(raw_gk)
+      if (do_season && anyNA(md_gk[use_gk])) {
+        cli::cli_abort("{sum(is.na(md_gk[use_gk]))} keeper rows have no match_date; the in-season term would count them as earlier than every match.", class = "panna_keeper_style_error")
+      }
+      cstyle[gk_idx] <- cstyle_gk
+      new_club[gk_idx] <- new_club_gk
+      use[gk_idx] <- use_gk
+      if (do_season && any(use_gk)) {
+        kf <- kfx[stat == s]
+        keff_gk <- kf$keeper_eff[match(pkey_gk[use_gk], paste(kf$player_id, kf$season_end_year))]
+        keff_gk[!is.finite(keff_gk)] <- 0
+        r_use <- raw_gk[use_gk] - cstyle_gk[use_gk] - keff_gk
+        day <- .keeper_style_shift(key_gk[use_gk], md_gk[use_gk], w_gk[use_gk], r_use, in_season_k)
+        hit <- match(ck_md_gk[use_gk], paste(day$ck, day$md))
+        shift[gk_idx[use_gk]] <- day$shift[hit]
+      }
     }
     out[[s]] <- list(raw = raw, cstyle = cstyle, use = use, new_club = new_club, shift = shift, day = day)
   }
-  list(is_gk = is_gk, yr = yr, key = key, stats = out)
+  list(is_gk = is_gk, yr = yr, stats = out)
 }
 
 #' Keeper style table for the site's live PSV scorer (panna#452)
@@ -320,9 +370,14 @@ build_keeper_style_table <- function(dt, style, is_gk = NULL, in_season_k = 20, 
                                              class = "panna_keeper_style_error")
   parts <- .keeper_style_parts(dt, style, is_gk = is_gk, in_season_k = in_season_k)
   if (is.null(seasons)) {
-    md <- as.Date(dt$match_date)
-    recent <- parts$is_gk & !is.na(md) & md > max(md[parts$is_gk], na.rm = TRUE) - 400
-    seasons <- sort(unique(parts$yr[recent]))
+    gk_idx <- which(parts$is_gk)
+    md_raw <- dt$match_date[gk_idx]
+    md_gk <- if (inherits(md_raw, "Date")) md_raw else {
+      u_d <- unique(md_raw)
+      as.Date(u_d)[match(md_raw, u_d)]
+    }
+    recent_gk <- !is.na(md_gk) & md_gk > max(md_gk, na.rm = TRUE) - 400
+    seasons <- sort(unique(parts$yr[gk_idx[recent_gk]]))
   }
   seasons <- as.integer(seasons)
   start <- as.Date("1900-01-01")

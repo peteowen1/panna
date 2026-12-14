@@ -395,17 +395,23 @@ ng_build_ledger <- function(spadl_with_epv, adj = NULL, fixtures,
     # With the aftermath on, a non-goal shot already ends where the next row
     # starts, so only the row after a GOAL restarts from 0.
     prev_ok <- if (!is.null(aft_fit)) c("goal") else c("goal", "other")
-    dt[, .prev_shot := data.table::fcase(
-      data.table::shift(action_type) %in% "shot" & data.table::shift(result) %in% "success", "goal",
-      data.table::shift(action_type) %in% "shot", "other", default = "none") %chin% prev_ok,
-      by = match_id]
-    fix <- dt$.prev_shot & dt$action_type != "shot" & is.finite(dt$epv) & is.finite(dt$epv_delta)
+    n_dt <- nrow(dt)
+    if (n_dt > 1L) {
+      same_prev <- c(FALSE, dt$match_id[-1L] == dt$match_id[-n_dt])
+      prev_at <- c(NA_character_, dt$action_type[-n_dt])
+      prev_res <- c(NA_character_, dt$result[-n_dt])
+      prev_shot_flag <- same_prev & (data.table::fcase(
+        prev_at %in% "shot" & prev_res %in% "success", "goal",
+        prev_at %in% "shot", "other", default = "none") %chin% prev_ok)
+    } else {
+      prev_shot_flag <- rep(FALSE, n_dt)
+    }
+    fix <- prev_shot_flag & dt$action_type != "shot" & is.finite(dt$epv) & is.finite(dt$epv_delta)
     dt[fix, epv_delta := epv + epv_delta]
     if (isTRUE(verbose)) {
       cli::cli_alert_info(
         "Shot chain: {format(sum(fix), big.mark = ',')} row{?s} after a shot now start from 0 ({round(sum(abs(dt$epv[fix])), 1)} goals that used to go unbooked).")
     }
-    dt[, .prev_shot := NULL]
   }
 
   # Each side's goalkeeper, for the finish step of a shot with no save row (a
@@ -597,33 +603,43 @@ ng_build_ledger <- function(spadl_with_epv, adj = NULL, fixtures,
 
   has_epv <- "epv" %in% names(d)
   has_scale <- "shot_scale" %in% names(d)
-  d[, .pen_def_foul := FALSE]
+  epv_delta_v <- d$epv_delta
+  epv_v <- if (has_epv) d$epv else NULL
+  scale_v <- if (has_scale) as.numeric(d$shot_scale) else NULL
+  team_v <- d$team_id
+  res_v <- d$result
+  pen_def_v <- rep(FALSE, n)
   n_won <- 0L; n_def <- 0L; n_repriced <- 0L
   for (k in idx) {
-    scale_k <- if (has_scale) as.numeric(d$shot_scale[k]) else 1
-    can_reprice <- has_epv && is.finite(d$epv[k]) && is.finite(scale_k) && scale_k >= 0
-    shift_d <- if (can_reprice) (PENALTY_XG - d$epv[k]) * scale_k else 0
-    same_tm <- d$team_id[k - 1L] == d$team_id[k]
-    foul_won <- same_tm && (d$result[k - 1L] %in% "success")
-    foul_def <- !same_tm && !(d$result[k - 1L] %in% "success")
+    scale_k <- if (has_scale) scale_v[k] else 1
+    can_reprice <- has_epv && is.finite(epv_v[k]) && is.finite(scale_k) && scale_k >= 0
+    shift_d <- if (can_reprice) (PENALTY_XG - epv_v[k]) * scale_k else 0
+    same_tm <- team_v[k - 1L] == team_v[k]
+    foul_won <- same_tm && (res_v[k - 1L] %in% "success")
+    foul_def <- !same_tm && !(res_v[k - 1L] %in% "success")
     if (foul_won) {
       if (can_reprice) {
-        d$epv_delta[k - 1L] <- d$epv_delta[k - 1L] + shift_d
-        d$epv[k] <- PENALTY_XG
-        d$epv_delta[k] <- d$epv_delta[k] - shift_d
+        epv_delta_v[k - 1L] <- epv_delta_v[k - 1L] + shift_d
+        epv_v[k] <- PENALTY_XG
+        epv_delta_v[k] <- epv_delta_v[k] - shift_d
         n_repriced <- n_repriced + 1L
       }
       n_won <- n_won + 1L
     } else if (foul_def) {
-      d$.pen_def_foul[k - 1L] <- TRUE
+      pen_def_v[k - 1L] <- TRUE
       if (can_reprice) {
-        d$epv_delta[k - 1L] <- d$epv_delta[k - 1L] - shift_d
-        d$epv[k] <- PENALTY_XG
-        d$epv_delta[k] <- d$epv_delta[k] - shift_d
+        epv_delta_v[k - 1L] <- epv_delta_v[k - 1L] - shift_d
+        epv_v[k] <- PENALTY_XG
+        epv_delta_v[k] <- epv_delta_v[k] - shift_d
         n_repriced <- n_repriced + 1L
       }
       n_def <- n_def + 1L
     }
+  }
+  data.table::set(d, j = ".pen_def_foul", value = pen_def_v)
+  if (n_repriced > 0L) {
+    data.table::set(d, j = "epv_delta", value = epv_delta_v)
+    data.table::set(d, j = "epv", value = epv_v)
   }
   if (isTRUE(verbose) && (n_won + n_def) > 0L) {
     cli::cli_alert_info(paste0(
@@ -775,6 +791,14 @@ NG_RED_CARD_GOALS_PER_90 <- 1.0
 
   # Step 1: Direct transition blame on action immediately preceding idx_after
   rc_prev_groups <- rc[, .(players = list(unique(red_player_id))), by = .(match_id, idx_after, red_team_id)]
+  rc_mids <- unique(rc_prev_groups$match_id)
+  p_rc_idx <- which(p$match_id %chin% rc_mids)
+  p_by_ma <- if (length(p_rc_idx)) {
+    split(p_rc_idx, paste(p$match_id[p_rc_idx], p$action_id[p_rc_idx], sep = "\r"))
+  } else {
+    list()
+  }
+  opp_def_pool_idx <- integer(0)
   for (g in seq_len(nrow(rc_prev_groups))) {
     m <- rc_prev_groups$match_id[g]
     k <- rc_prev_groups$idx_after[g]
@@ -785,7 +809,9 @@ NG_RED_CARD_GOALS_PER_90 <- 1.0
     act_tm <- d$team_id[k - 1L]
     act_type <- d$action_type[k - 1L]
 
-    sel_c <- which(p$match_id == m & p$action_id == aid_prev & p$team_id == rtm)
+    ma_idx <- p_by_ma[[paste(m, aid_prev, sep = "\r")]]
+    if (!length(ma_idx)) next
+    sel_c <- ma_idx[p$team_id[ma_idx] == rtm]
     if (!length(sel_c)) next
     team_val <- sum(p$value_own[sel_c], na.rm = TRUE)
     if (!is.finite(team_val) || team_val >= 0) next
@@ -806,12 +832,15 @@ NG_RED_CARD_GOALS_PER_90 <- 1.0
     # If the carded team itself acted on aid_prev (non-shot), prevent a random
     # opponent restart-taker from claiming solo "defender" turnover credit.
     if (identical(act_tm, rtm) && !(act_type %chin% "shot")) {
-      sel_opp_def <- which(p$match_id == m & p$action_id == aid_prev &
-                           p$team_id != rtm & p$role == "defender")
+      sel_opp_def <- ma_idx[p$team_id[ma_idx] != rtm & p$role[ma_idx] == "defender"]
       if (length(sel_opp_def)) {
-        p[sel_opp_def, `:=`(player_id = NA_character_, role = "pool_def")]
+        opp_def_pool_idx <- c(opp_def_pool_idx, sel_opp_def)
       }
     }
+  }
+  if (length(opp_def_pool_idx)) {
+    opp_def_pool_idx <- unique(opp_def_pool_idx)
+    p[opp_def_pool_idx, `:=`(player_id = NA_character_, role = "pool_def")]
   }
 
   # Step 2: Goal-unit within-team 10v11 handicap transfer on aid_after
@@ -915,22 +944,27 @@ NG_SHOT_AFTERMATH_LINE <- list(intercept = 0.0349, slope = 0.0364, n_fit = 8709L
   }
   # The next state's value to the side on THIS row: flipped when the other side
   # has the next row, and 0 when the period (or match) ends.
+  # dt is already sorted by (match_id, action_id), so vectorized lead with a
+  # same-match mask avoids three grouped shift() passes.
+  n_dt <- nrow(dt)
+  same_next <- if (n_dt > 1L) c(dt$match_id[-1L] == dt$match_id[-n_dt], FALSE) else rep(FALSE, n_dt)
+  nx_team <- if (n_dt > 1L) data.table::fifelse(same_next, c(dt$team_id[-1L], NA_character_), NA_character_) else rep(NA_character_, n_dt)
+  nx_per_ok <- if (has_per) {
+    if (n_dt > 1L) (same_next & (c(dt$period_id[-1L], NA_integer_) == dt$period_id)) %in% TRUE else rep(FALSE, n_dt)
+  } else {
+    same_next
+  }
   next_value <- function() {
-    dt[, `:=`(.nx_epv = data.table::shift(epv, -1L),
-              .nx_team = data.table::shift(team_id, -1L),
-              .nx_per = if (has_per) data.table::shift(period_id, -1L) else 1L),
-       by = match_id]
-    same <- !is.na(dt$.nx_epv) & is.finite(dt$.nx_epv) &
-      (if (has_per) (dt$.nx_per == dt$period_id) %in% TRUE else TRUE)
-    data.table::fifelse(same, data.table::fifelse(dt$.nx_team == dt$team_id,
-                                                  dt$.nx_epv, -dt$.nx_epv), 0)
+    nx_epv <- if (n_dt > 1L) data.table::fifelse(same_next, c(dt$epv[-1L], NA_real_), NA_real_) else rep(NA_real_, n_dt)
+    same <- !is.na(nx_epv) & is.finite(nx_epv) & nx_per_ok
+    data.table::fifelse(same, data.table::fifelse(nx_team == dt$team_id, nx_epv, -nx_epv), 0)
   }
   S <- next_value()
   fitrows <- is_sh & !goal
   # Next rows with no value that are NOT a period end: counted, because they
   # are priced as "nothing follows" and pull the fitted line down.
-  n_gap <- sum(is_sh & !goal & !is.na(dt$.nx_team) & !is.finite(dt$.nx_epv) &
-                 (if (has_per) (dt$.nx_per == dt$period_id) %in% TRUE else TRUE))
+  nx_epv0 <- if (n_dt > 1L) data.table::fifelse(same_next, c(dt$epv[-1L], NA_real_), NA_real_) else rep(NA_real_, n_dt)
+  n_gap <- sum(is_sh & !goal & !is.na(nx_team) & !is.finite(nx_epv0) & nx_per_ok)
   given <- !is.null(fit)
   if (given && !all(c("intercept", "slope") %in% names(fit))) {
     cli::cli_abort("{.arg fit} needs {.field intercept} and {.field slope}.")
@@ -960,18 +994,18 @@ NG_SHOT_AFTERMATH_LINE <- list(intercept = 0.0349, slope = 0.0364, n_fit = 8709L
   dt[is_sh, shot_xg := epv]
   # The row before a shot was priced to reach the shot's xG (calculate_action_epv
   # recomputes it); move it to V0, in its own frame.
-  dt[, .bump := bump]
-  dt[, .nx_bump := data.table::shift(.bump, -1L), by = match_id]
-  pre <- !(dt$action_type %chin% "shot") & is.finite(dt$.nx_bump) &
-    dt$.nx_bump != 0 & is.finite(dt$epv_delta)
-  dt[pre, epv_delta := epv_delta + data.table::fifelse(.nx_team == team_id, .nx_bump, -.nx_bump)]
-  dt[is_sh, epv := epv + .bump]
+  nx_bump <- if (n_dt > 1L) data.table::fifelse(same_next, c(bump[-1L], NA_real_), NA_real_) else rep(NA_real_, n_dt)
+  pre <- !(dt$action_type %chin% "shot") & is.finite(nx_bump) &
+    nx_bump != 0 & is.finite(dt$epv_delta)
+  if (any(pre)) {
+    pre_idx <- which(pre)
+    dt[pre_idx, epv_delta := epv_delta + data.table::fifelse(nx_team[pre_idx] == team_id, nx_bump[pre_idx], -nx_bump[pre_idx])]
+  }
+  dt[is_sh, epv := epv + bump[is_sh]]
   # Re-read the next state now that a rebound shot is also repriced.
   S <- next_value()
   dt[is_sh & goal, epv_delta := 1 - epv]
-  dt[, .S := S]
-  dt[is_sh & !goal, epv_delta := .S - epv]
-  dt[, c(".nx_epv", ".nx_team", ".nx_per", ".bump", ".nx_bump", ".S") := NULL]
+  dt[is_sh & !goal, epv_delta := S[is_sh & !goal] - epv]
 
   fit <- list(intercept = cf[1], slope = cf[2], given = given, fallback = fallback,
               n_fit = if (given) fit$n_fit else sum(fitrows), n_next_missing = n_gap, n_shots = sum(is_sh),
@@ -1196,23 +1230,25 @@ NG_STOP_ACTIONS <- c("keeper_save")
   # Does a stopper exist for this shot? The stop is the next row 98.9% of the
   # time; 0.9% of stops are orphaned from their shot and pay the pool instead.
   data.table::setorder(d, match_id, action_id)
-  d[, nxt_act := shift(action_type, 1, type = "lead"), by = match_id]
-  d[, nxt_player := shift(player_id, 1, type = "lead"), by = match_id]
-  d[, nxt_team := shift(team_id, 1, type = "lead"), by = match_id]
-  d[, stopper_id := NA_character_]
-  d[is_shot == TRUE & nxt_act %chin% NG_STOP_ACTIONS & nxt_team != team_id,
-    stopper_id := nxt_player]
-
-  # An orphaned stop -- one whose shot the feed did not record as a shot -- must
-  # not be charged for its rebound either. Crediting the stop depends on finding
-  # the shot; charging the rebound does not. Applying only the second makes the
-  # orphan case pure penalty, which is how Ederson took -0.194 for a save
-  # Brentford's opening goal rebounded from, with nothing on the other side.
-  # 0.9% of stops (47 of 5,124 on ENG 2024-2025). Their value goes to the pool.
-  d[, prv_act := shift(action_type, 1), by = match_id]
-  d[, prv_team := shift(team_id, 1), by = match_id]
-  d[, stop_has_shot := is_stop & prv_act %in% "shot" & !is.na(prv_team) &
-      prv_team != team_id]
+  if (n > 1L) {
+    same_next <- c(d$match_id[-1L] == d$match_id[-n], FALSE)
+    same_prev <- c(FALSE, d$match_id[-1L] == d$match_id[-n])
+    nxt_act <- data.table::fifelse(same_next, c(d$action_type[-1L], NA_character_), NA_character_)
+    nxt_player <- data.table::fifelse(same_next, c(d$player_id[-1L], NA_character_), NA_character_)
+    nxt_team <- data.table::fifelse(same_next, c(d$team_id[-1L], NA_character_), NA_character_)
+    prv_act <- data.table::fifelse(same_prev, c(NA_character_, d$action_type[-n]), NA_character_)
+    prv_team <- data.table::fifelse(same_prev, c(NA_character_, d$team_id[-n]), NA_character_)
+  } else {
+    nxt_act <- nxt_player <- nxt_team <- prv_act <- prv_team <- rep(NA_character_, n)
+  }
+  stopper_id_v <- data.table::fifelse(
+    d$is_shot & (nxt_act %chin% NG_STOP_ACTIONS) & !is.na(nxt_team) & nxt_team != d$team_id,
+    nxt_player, NA_character_
+  )
+  stop_has_shot_v <- d$is_stop & (prv_act %in% "shot") & !is.na(prv_team) & prv_team != d$team_id
+  d[, `:=`(nxt_act = nxt_act, nxt_player = nxt_player, nxt_team = nxt_team,
+           stopper_id = stopper_id_v, prv_act = prv_act, prv_team = prv_team,
+           stop_has_shot = stop_has_shot_v)]
 
   d[]
 }
@@ -1467,6 +1503,8 @@ ng_spread_pools <- function(pay, actions, lineups, dacts_share = 0.5, keeper_poo
   buck <- pools[, .(value_home = sum(value_home), value_own = sum(value_own)),
                 by = .(match_id, team_id, role, entry, half, zone, period_id, mbin,
                        stint_min)]
+  # Unique integer bucket id replaces repeated 8-column group-bys and merges below.
+  buck[, .bid := .I]
 
   # Opta's lineup uses 0 as the sentinel for "not substituted", NOT NA: a
   # starter who played the full 90 carries sub_off_minute == 0, and an unused
@@ -1526,6 +1564,8 @@ ng_spread_pools <- function(pay, actions, lineups, dacts_share = 0.5, keeper_poo
   # only the players actually on.
   j <- merge(buck, lu, by = c("match_id", "team_id"), allow.cartesian = TRUE)
   j <- j[stint_min >= start_min & stint_min < end_min]
+  n_buck <- nrow(buck)
+  tab_bid <- tabulate(j$.bid, nbins = n_buck)
 
   # Weight. Flat by default: every player on the pitch takes an equal share.
   # `dacts_share` tilts ONLY the defensive pool's credit half toward whoever
@@ -1536,16 +1576,17 @@ ng_spread_pools <- function(pay, actions, lineups, dacts_share = 0.5, keeper_poo
                  count       = .ng_defensive_acts(actions),
                  act_value   = .ng_defensive_acts(actions, weight_by_value = TRUE),
                  named_value = .ng_defensive_value(p))
-    j <- merge(j, da, by = c("match_id", "player_id"), all.x = TRUE)
+    j[da, dacts := i.dacts, on = c("match_id", "player_id")]
     j[is.na(dacts), dacts := 0]
     tilt <- j$entry %in% "defence" & j$half %in% "credit"
     # Normalised within the bucket, so the blend is between two shares rather
     # than between a share and a raw count.
-    j[, dshare := dacts / sum(dacts), by = .(match_id, team_id, role, entry, half, zone, period_id, mbin)]
-    j[!is.finite(dshare), dshare := 1 / .N,
-      by = .(match_id, team_id, role, entry, half, zone, period_id, mbin)]
-    j[, flat := 1 / .N, by = .(match_id, team_id, role, entry, half, zone, period_id, mbin)]
-    j[tilt, w := (1 - dacts_share) * flat + dacts_share * dshare]
+    j[, .dsum := sum(dacts), by = .bid]
+    flat_v <- 1 / tab_bid[j$.bid]
+    dshare_v <- j$dacts / j$.dsum
+    dshare_v[!is.finite(dshare_v)] <- flat_v[!is.finite(dshare_v)]
+    j[tilt, w := (1 - dacts_share) * flat_v[tilt] + dacts_share * dshare_v[tilt]]
+    j[, .dsum := NULL]
   }
 
   # KEEPERS IN THE POOLS (Pete, 2026-09-23). Keepers share every pool, but only
@@ -1564,10 +1605,12 @@ ng_spread_pools <- function(pay, actions, lineups, dacts_share = 0.5, keeper_poo
   # Outside his own third a keeper's weight in ANY pool is keeper_outside_weight
   # (1 = shares like anyone; 0 = own third only).
   j[j$is_keeper & j$zone %in% "rest", w := w * keeper_outside_weight]
-  j[, wsum := sum(w), by = .(match_id, team_id, role, entry, half, zone, period_id, mbin)]
-  j[wsum <= 0, `:=`(w = 1, wsum = .N), by = .(match_id, team_id, role, entry, half, zone, period_id, mbin)]
-  n_on <- j[, .(n_on = .N), by = .(match_id, team_id, role, entry, half, zone, period_id, mbin)]
-  j <- merge(j, n_on, by = c("match_id", "team_id", "role", "entry", "half", "zone", "period_id", "mbin"))
+  j[, wsum := sum(w), by = .bid]
+  if (any(j$wsum <= 0)) {
+    zero_w <- which(j$wsum <= 0)
+    j[zero_w, `:=`(w = 1, wsum = as.numeric(tab_bid[.bid]))]
+  }
+  n_on_vec <- tab_bid[tab_bid > 0L]
   j[, `:=`(value_home = value_home * w / wsum, value_own = value_own * w / wsum)]
 
   # Conservation cannot see this: dividing a pool among three players instead of
@@ -1579,9 +1622,9 @@ ng_spread_pools <- function(pay, actions, lineups, dacts_share = 0.5, keeper_poo
   # 11 -- which is exactly the failure this check exists to catch, merely
   # confined to a minority (one competition's lineup feed, one substitution
   # pattern). So check the share of bad buckets too, not only the centre.
-  med_on <- stats::median(n_on$n_on)
-  bad_share <- mean(n_on$n_on < 10 | n_on$n_on > 11)
-  if (nrow(n_on) == 0 || med_on < 10 || med_on > 11 || bad_share > 0.02) {
+  med_on <- stats::median(n_on_vec)
+  bad_share <- mean(n_on_vec < 10 | n_on_vec > 11)
+  if (length(n_on_vec) == 0L || med_on < 10 || med_on > 11 || bad_share > 0.02) {
     cli::cli_abort(c(
       "Pool spread: median {round(med_on, 1)} player{?s} per (match, team, period, minute) and {round(100 * bad_share, 1)}% of buckets outside 10-11.",
       "x" = "A side is eleven players; anything else means the stint logic misread the lineup.",
@@ -1595,8 +1638,7 @@ ng_spread_pools <- function(pay, actions, lineups, dacts_share = 0.5, keeper_poo
                   value_home, is_home = NA)]
 
   # Pools with no lineup to spread onto: reported, not dropped.
-  keys <- unique(j[, .(match_id, team_id, role, entry, half, zone, period_id, mbin)])
-  orphan <- buck[!keys, on = c("match_id", "team_id", "role", "entry", "half", "zone", "period_id", "mbin")]
+  orphan <- buck[tab_bid == 0L]
   if (nrow(orphan) > 0) {
     cli::cli_warn(paste0(
       "{format(nrow(orphan), big.mark = ',')} pool bucket{?s} worth ",
@@ -1612,9 +1654,8 @@ ng_spread_pools <- function(pay, actions, lineups, dacts_share = 0.5, keeper_poo
 
   # Re-derive the frame flags for the new rows.
   hm <- unique(p[!is.na(is_home), .(match_id, team_id, is_home)])
-  out[, is_home := NULL]
-  if ("value_own" %in% names(out)) out[, value_own := NULL]
-  out <- merge(out, hm, by = c("match_id", "team_id"), all.x = TRUE)
+  out[, is_home := NA]
+  out[hm, is_home := i.is_home, on = c("match_id", "team_id")]
   out[, value_own := fifelse(is_home %in% TRUE, value_home, -value_home)]
   if (!has_entry) out[, entry := NULL]
 
@@ -1892,8 +1933,11 @@ ng_check_team_totals <- function(pay, fixtures, verbose = TRUE) {
 #' @param tol Absolute tolerance per action and per side. Default 1e-9.
 #' @keywords internal
 .ng_assert_double_entry <- function(dt, pay, tol = 1e-9) {
-  both <- pay[, .(net = sum(value_own, na.rm = TRUE)), by = .(match_id, action_id)]
-  bad <- both[abs(net) > tol]
+  chk <- pay[, .(
+    net = sum(value_own, na.rm = TRUE),
+    o   = sum(data.table::fifelse(entry == "offence", value_own, 0), na.rm = TRUE)
+  ), by = .(match_id, action_id)]
+  bad <- chk[abs(net) > tol]
   if (nrow(bad) > 0) {
     worst <- bad[which.max(abs(bad$net))]
     cli::cli_abort(c(
@@ -1905,12 +1949,10 @@ ng_check_team_totals <- function(pay, fixtures, verbose = TRUE) {
 
   # And each side's half must equal the action's own value, not merely cancel:
   # two equal and opposite halves of the WRONG size would pass the check above.
-  off <- pay[entry == "offence", .(o = sum(value_own, na.rm = TRUE)),
-             by = .(match_id, action_id)]
   want <- dt[, .(match_id, action_id, v = fifelse(is.na(epv_delta), 0, epv_delta))]
-  cmp <- merge(want, off, by = c("match_id", "action_id"), all.x = TRUE)
-  cmp[is.na(o), o := 0]
-  bad2 <- cmp[abs(o - v) > tol]
+  want[chk, o := i.o, on = c("match_id", "action_id")]
+  want[is.na(o), o := 0]
+  bad2 <- want[abs(o - v) > tol]
   if (nrow(bad2) > 0) {
     worst <- bad2[which.max(abs(bad2$o - bad2$v))]
     cli::cli_abort(c(
@@ -2098,10 +2140,12 @@ ng_player_game <- function(pay, lineups, verbose = TRUE) {
       "i" = "It is set by {.code ng_build_ledger(convention = \"team\")}."))
   }
 
-  tot <- p[, .(net_goals = sum(value_own, na.rm = TRUE)),
-           by = .(match_id, player_id, team_id)]
+  # Single aggregation over the payment table; tot, halves, and roles all roll up from it.
+  agg <- p[, .(v = sum(value_own, na.rm = TRUE)),
+           by = .(match_id, player_id, team_id, entry, role)]
+  tot <- agg[, .(net_goals = sum(v)), by = .(match_id, player_id, team_id)]
   halves <- data.table::dcast(
-    p[, .(v = sum(value_own, na.rm = TRUE)), by = .(match_id, player_id, entry)],
+    agg[, .(v = sum(v)), by = .(match_id, player_id, entry)],
     match_id + player_id ~ entry, value.var = "v", fill = 0)
   for (nm in c("offence", "defence")) if (!nm %in% names(halves)) halves[, (nm) := 0]
   data.table::setnames(halves, c("offence", "defence"),
@@ -2111,7 +2155,7 @@ ng_player_game <- function(pay, lineups, verbose = TRUE) {
   # build them from these rather than inheriting whatever grouping suited the
   # display -- the same reason torp keeps role tags rather than fixed channels.
   roles <- data.table::dcast(
-    p[, .(v = sum(value_own, na.rm = TRUE)), by = .(match_id, player_id, role)],
+    agg[, .(v = sum(v)), by = .(match_id, player_id, role)],
     match_id + player_id ~ role, value.var = "v", fill = 0)
   rcols <- setdiff(names(roles), c("match_id", "player_id"))
   data.table::setnames(roles, rcols, paste0("ng_", rcols))

@@ -259,7 +259,8 @@ query_remote_opta_parquet <- function(table_type, opta_league, season = NULL,
                                        repo = "peteowen1/pannadata",
                                        tag = "opta-latest",
                                        max_retries = 2L,
-                                       retry_backoff_sec = 30) {
+                                       retry_backoff_sec = 30,
+                                       match_ids = NULL) {
 
   # match_events are stored as per-league files (too large for single consolidated file)
   if (table_type == "match_events") {
@@ -278,7 +279,8 @@ query_remote_opta_parquet <- function(table_type, opta_league, season = NULL,
   repeat {
     attempt <- attempt + 1L
     out <- tryCatch(
-      .query_remote_opta_parquet_once(table_type, opta_league, season, columns, repo, tag),
+      .query_remote_opta_parquet_once(table_type, opta_league, season, columns, repo, tag,
+                                      match_ids = match_ids),
       error = function(e) e
     )
     if (!inherits(out, "error")) return(out)
@@ -294,7 +296,8 @@ query_remote_opta_parquet <- function(table_type, opta_league, season = NULL,
 
 #' @keywords internal
 .query_remote_opta_parquet_once <- function(table_type, opta_league, season,
-                                             columns, repo, tag) {
+                                             columns, repo, tag,
+                                             match_ids = NULL) {
   if (!requireNamespace("piggyback", quietly = TRUE)) {
     cli::cli_abort("Package 'piggyback' is required for remote Opta loading.")
   }
@@ -372,6 +375,11 @@ query_remote_opta_parquet <- function(table_type, opta_league, season = NULL,
     list(competition = opta_league, season = season),
     prefix = FALSE
   )
+  use_mids <- !is.null(match_ids) && length(match_ids) > 0L
+  if (use_mids) {
+    mid_clause <- "match_id IN (SELECT match_id FROM _panna_mids)"
+    where_sql <- if (nchar(where_sql) > 0) paste(where_sql, "AND", mid_clause) else mid_clause
+  }
   sql <- if (nchar(where_sql) > 0) {
     sprintf("SELECT %s FROM '%s' WHERE %s", col_sql, parquet_norm, where_sql)
   } else {
@@ -382,6 +390,14 @@ query_remote_opta_parquet <- function(table_type, opta_league, season = NULL,
   cli::cli_alert_info("Querying remote Opta {table_type} for {opta_league}...")
 
   result <- .with_duckdb(function(conn) {
+    if (use_mids) {
+      duckdb::duckdb_register(
+        conn, "_panna_mids",
+        data.frame(match_id = unique(as.character(match_ids)), stringsAsFactors = FALSE)
+      )
+      on.exit(tryCatch(duckdb::duckdb_unregister(conn, "_panna_mids"), error = function(e) NULL),
+              add = TRUE)
+    }
     # A corrupt cached file is invalidated before the abort.
     .opta_duckdb_query(conn, sql, c(
       "Cached parquet file is corrupt (no magic bytes).",
