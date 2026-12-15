@@ -73,8 +73,9 @@ fit_outcome_segment <- function(seg_name, train_df, val_df, goals_seg) {
   train_df$pred_total_goals <- oof_h + oof_a
 
   # Mirror AFTER attaching OOF preds (orientation-symmetric training).
-  n_orig <- nrow(train_df)
-  train_df <- rbind(train_df, mirror_match_rows(train_df))
+  train_orig <- train_df
+  n_orig <- nrow(train_orig)
+  train_df <- rbind(train_orig, mirror_match_rows(train_orig))
   message(sprintf("  Train: %d (%d original + %d mirrored) | Val: %d",
                   nrow(train_df), n_orig, n_orig, nrow(val_df)))
 
@@ -108,20 +109,109 @@ fit_outcome_segment <- function(seg_name, train_df, val_df, goals_seg) {
     0.5^(age_y / 4.0)
   } else NULL
 
-  # group_ids = match_id: same fix as 05_fit_goals_model.R — keeps a match and
+  # group_ids = match_id: same fix as 05_fit_goals_model.R -- keeps a match and
   # its mirror_match_rows() twin in the same CV fold (leakage-audit finding,
-  # 2026-08-27).
+  # 2026-08-27). Request OOF predictions on the pooled segment to train the
+  # orthogonal mirrored Elastic-Net head with zero extra XGBoost fits.
+  want_enet <- identical(seg_name, "pooled") && requireNamespace("glmnet", quietly = TRUE)
   outcome_model <- fit_outcome_xgb(X = X_train, y = train_df$outcome_label,
                                    nfolds = 5L, nrounds = 500L,
                                    early_stopping = 30L, verbose = 0L,
                                    group_ids = train_df$match_id,
-                                   weight = w_train)
+                                   weight = w_train,
+                                   return_oof = want_enet)
+
+  # Orthogonal 2x H/A mirrored sparse Elastic-Net head (exp13_mirrored_enet_maxsharpe)
+  # fitted on strictly as-of domestic pre-match features over the most recent 4
+  # complete seasons using out-of-fold XGBoost probabilities for zero-intercept-drift
+  # logit alignment and max-Sharpe worst-season LOSO CV weight selection.
+  enet_head <- NULL
+  if (want_enet && !is.null(outcome_model$oof_pred)) {
+    oof_m <- softprob_matrix(outcome_model$oof_pred, nrow(X_train))
+    outcome_model$oof_pred <- NULL
+    oof_orig <- oof_m[seq_len(n_orig), , drop = FALSE]
+    oof_mir  <- oof_m[(n_orig + 1L):(2L * n_orig), , drop = FALSE]
+    oof_sym  <- cbind(
+      0.5 * (oof_orig[, 1] + oof_mir[, 3]),
+      0.5 * (oof_orig[, 2] + oof_mir[, 2]),
+      0.5 * (oof_orig[, 3] + oof_mir[, 1])
+    )
+    dom_tr <- !match_is_international(train_orig$league)
+    if (sum(dom_tr) >= 500L) {
+      enet_head <- tryCatch(
+        fit_mirrored_enet_head(
+          train_orig[dom_tr, , drop = FALSE],
+          base_pH = oof_sym[dom_tr, 1],
+          base_pD = oof_sym[dom_tr, 2],
+          base_pA = oof_sym[dom_tr, 3],
+          max_cv_seasons = 4L,
+          max_train_seasons = 4L
+        ),
+        error = function(e) {
+          warning("Mirrored Elastic-Net head fit failed (continuing with XGBoost only): ",
+                  conditionMessage(e), call. = FALSE)
+          NULL
+        }
+      )
+      if (!is.null(enet_head)) {
+        message(sprintf(
+          "  Mirrored Elastic-Net head fitted (n=%d, p=%d): alpha=%.2f, lambda=%.4f, w=%.3f, cv_dLL=%+.6f",
+          enet_head$n_train, enet_head$n_features,
+          enet_head$best_alpha, enet_head$best_lam, enet_head$best_w,
+          enet_head$cv_delta_ll
+        ))
+      }
+    }
+  } else if (!is.null(outcome_model$oof_pred)) {
+    outcome_model$oof_pred <- NULL
+  }
 
   ll <- acc <- NA_real_
   mot_cal <- NULL
   if (has_val) {
     vp_raw <- stats::predict(outcome_model$model, xgboost::xgb.DMatrix(X_val))
-    vp <- if (is.matrix(vp_raw)) vp_raw else matrix(vp_raw, ncol = 3, byrow = TRUE)
+    vp <- softprob_matrix(vp_raw, nrow(X_val))
+    # Orientation-symmetrize val predictions to match step 07 serving
+    val_mir <- mirror_match_rows(val_df)
+    X_va_mg <- as.matrix(val_mir[, feature_cols, drop = FALSE]); X_va_mg[is.na(X_va_mg)] <- 0
+    dm_full <- xgboost::xgb.DMatrix(X_va_mg)
+    val_mir$pred_home_goals  <- stats::predict(goals_seg$home$model, dm_full)
+    val_mir$pred_away_goals  <- stats::predict(goals_seg$away$model, dm_full)
+    val_mir$pred_goal_diff   <- val_mir$pred_home_goals - val_mir$pred_away_goals
+    val_mir$pred_total_goals <- val_mir$pred_home_goals + val_mir$pred_away_goals
+    vp_m <- softprob_matrix(
+      stats::predict(outcome_model$model,
+                     xgboost::xgb.DMatrix(as.matrix(val_mir[, augmented_features, drop = FALSE]))),
+      nrow(val_mir)
+    )
+    vp <- cbind(
+      0.5 * (vp[, 1] + vp_m[, 3]),
+      0.5 * (vp[, 2] + vp_m[, 2]),
+      0.5 * (vp[, 3] + vp_m[, 1])
+    )
+    ll_xgb <- compute_multiclass_logloss(val_df$outcome_label, vp)
+
+    if (!is.null(enet_head)) {
+      dom_va <- which(!match_is_international(val_df$league))
+      if (length(dom_va) > 0L) {
+        ep <- tryCatch(
+          predict_mirrored_enet_head(
+            enet_head, val_df[dom_va, , drop = FALSE],
+            vp[dom_va, 1], vp[dom_va, 2], vp[dom_va, 3]
+          ),
+          error = function(e) NULL
+        )
+        if (!is.null(ep)) {
+          vp[dom_va, 1] <- ep$prob_H
+          vp[dom_va, 2] <- ep$prob_D
+          vp[dom_va, 3] <- ep$prob_A
+          ll_enet <- compute_multiclass_logloss(val_df$outcome_label, vp)
+          message(sprintf("  Val logloss (XGB -> XGB+MirroredENet): %.5f -> %.5f (dLL=%+.5f)",
+                          ll_xgb, ll_enet, ll_enet - ll_xgb))
+        }
+      }
+    }
+
     ll  <- compute_multiclass_logloss(val_df$outcome_label, vp)
     acc <- mean(apply(vp, 1, which.max) - 1L == val_df$outcome_label)
     if (identical(seg_name, "pooled") && nrow(val_df) >= 200L &&
@@ -143,6 +233,7 @@ fit_outcome_segment <- function(seg_name, train_df, val_df, goals_seg) {
                   outcome_model$best_nrounds, ll, 100 * acc))
 
   list(model = outcome_model,
+       mirrored_enet_head = enet_head,
        motivation_calibrator = mot_cal,
        val_metrics = list(logloss = ll, accuracy = acc, n_val = nrow(val_df)))
 }

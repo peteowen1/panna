@@ -1418,7 +1418,8 @@ softprob_matrix <- function(probs, n_rows, n_class = 3L) {
 #' @keywords internal
 .fit_xgb_model <- function(X, y, params, nfolds = 5L, nrounds = 500L,
                            early_stopping = 30L, verbose = 1L,
-                           group_ids = NULL, seed = 20261019L, weight = NULL) {
+                           group_ids = NULL, seed = 20261019L, weight = NULL,
+                           return_oof = FALSE) {
   if (!requireNamespace("xgboost", quietly = TRUE)) {
     cli::cli_abort("Package {.pkg xgboost} is required.")
   }
@@ -1437,6 +1438,9 @@ softprob_matrix <- function(probs, n_rows, n_class = 3L) {
     verbose = verbose,
     print_every_n = 50L
   )
+  if (isTRUE(return_oof)) {
+    cv_args$prediction <- TRUE
+  }
   if (is.null(group_ids)) {
     cv_args$nfold <- nfolds
   } else {
@@ -1458,7 +1462,7 @@ softprob_matrix <- function(probs, n_rows, n_class = 3L) {
     model = model
   )
 
-  list(
+  out <- list(
     model = model,
     cv_result = cv_result,
     importance = importance,
@@ -1466,6 +1470,15 @@ softprob_matrix <- function(probs, n_rows, n_class = 3L) {
     params = params,
     feature_names = colnames(X)
   )
+  if (isTRUE(return_oof)) {
+    oof_raw <- if (!is.null(cv_result$cv_predict) && !is.null(cv_result$cv_predict$pred)) {
+      cv_result$cv_predict$pred
+    } else {
+      cv_result$pred
+    }
+    out$oof_pred <- oof_raw
+  }
+  out
 }
 
 #' Fit XGBoost Poisson Model for Goal Prediction
@@ -1521,7 +1534,8 @@ fit_goals_xgb <- function(X, y, nfolds = 5L, params = NULL,
 #' @keywords internal
 fit_outcome_xgb <- function(X, y, nfolds = 5L, params = NULL,
                               nrounds = 500L, early_stopping = 30L,
-                              verbose = 1L, group_ids = NULL, weight = NULL) {
+                              verbose = 1L, group_ids = NULL, weight = NULL,
+                              return_oof = FALSE) {
   if (is.null(params)) {
     params <- list(
       objective = "multi:softprob",
@@ -1538,7 +1552,7 @@ fit_outcome_xgb <- function(X, y, nfolds = 5L, params = NULL,
     )
   }
   .fit_xgb_model(X, y, params, nfolds, nrounds, early_stopping, verbose,
-                 group_ids = group_ids, weight = weight)
+                 group_ids = group_ids, weight = weight, return_oof = return_oof)
 }
 
 

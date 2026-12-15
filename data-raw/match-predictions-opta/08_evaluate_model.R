@@ -43,7 +43,9 @@ if (nrow(test_data) == 0) {
 
 message(sprintf("  Test set: %d matches", nrow(test_data)))
 
-X_test <- as.matrix(test_data[, feature_cols, drop = FALSE])
+outcome_native_na <- isTRUE(outcome_result$native_na)
+X_test_raw <- as.matrix(test_data[, feature_cols, drop = FALSE])
+X_test <- X_test_raw
 X_test[is.na(X_test)] <- 0
 
 # 5. Goals Model Evaluation ----
@@ -53,11 +55,12 @@ message("\n--- Goals Model Evaluation ---\n")
 # Routed + blended prediction: domestic test matches use the pooled model;
 # international matches use the pooled + specialist blend. Goals and outcome
 # probabilities are produced together so the blend is consistent.
-predict_pair <- function(X, gm, om) {
-  d <- xgboost::xgb.DMatrix(data = X)
+predict_pair <- function(X_g, X_raw, gm, om) {
+  d <- xgboost::xgb.DMatrix(data = X_g)
   hg <- stats::predict(gm$home$model, d)
   ag <- stats::predict(gm$away$model, d)
-  Xa <- cbind(X, pred_home_goals = hg, pred_away_goals = ag,
+  Xa <- cbind(if (outcome_native_na) X_raw else X_g,
+              pred_home_goals = hg, pred_away_goals = ag,
               pred_goal_diff = hg - ag, pred_total_goals = hg + ag)
   # Same structural invariant as .ko_predict() and 07_predict_fixtures.R: Xa
   # carries feature_cols + the four goal columns, which IS augmented_features
@@ -83,24 +86,66 @@ predict_pair <- function(X, gm, om) {
 }
 w_intl <- MATCH_INTL_BLEND_WEIGHT
 is_intl <- match_is_international(test_data$league)
+test_mir <- mirror_match_rows(test_data)
+X_mir_raw <- as.matrix(test_mir[, feature_cols, drop = FALSE])
+X_mir <- X_mir_raw
+X_mir[is.na(X_mir)] <- 0
 pred_home  <- numeric(nrow(test_data))
 pred_away  <- numeric(nrow(test_data))
 test_probs <- matrix(0, nrow = nrow(test_data), ncol = 3)
 for (grp in c(FALSE, TRUE)) {
   idx <- which(is_intl == grp)
   if (length(idx) == 0) next
-  Xg <- X_test[idx, , drop = FALSE]
-  pooled <- predict_pair(Xg, goals_models$pooled, outcome_result$pooled)
-  if (grp) {
-    intl <- predict_pair(Xg, goals_models$international,
-                         outcome_result$international)
-    pred_home[idx]    <- (1 - w_intl) * pooled$home_goals + w_intl * intl$home_goals
-    pred_away[idx]    <- (1 - w_intl) * pooled$away_goals + w_intl * intl$away_goals
-    test_probs[idx, ] <- (1 - w_intl) * pooled$probs + w_intl * intl$probs
-  } else {
-    pred_home[idx]    <- pooled$home_goals
-    pred_away[idx]    <- pooled$away_goals
-    test_probs[idx, ] <- pooled$probs
+  score_orient <- function(Xg, Xr) {
+    pooled <- predict_pair(Xg, Xr, goals_models$pooled, outcome_result$pooled)
+    if (!grp) return(pooled)
+    intl <- predict_pair(Xg, Xr, goals_models$international, outcome_result$international)
+    list(
+      home_goals = (1 - w_intl) * pooled$home_goals + w_intl * intl$home_goals,
+      away_goals = (1 - w_intl) * pooled$away_goals + w_intl * intl$away_goals,
+      probs = (1 - w_intl) * pooled$probs + w_intl * intl$probs
+    )
+  }
+  orig <- score_orient(X_test[idx, , drop = FALSE], X_test_raw[idx, , drop = FALSE])
+  mir  <- score_orient(X_mir[idx, , drop = FALSE], X_mir_raw[idx, , drop = FALSE])
+  pred_home[idx]    <- 0.5 * (orig$home_goals + mir$away_goals)
+  pred_away[idx]    <- 0.5 * (orig$away_goals + mir$home_goals)
+  test_probs[idx, 1] <- 0.5 * (orig$probs[, 1] + mir$probs[, 3])
+  test_probs[idx, 2] <- 0.5 * (orig$probs[, 2] + mir$probs[, 2])
+  test_probs[idx, 3] <- 0.5 * (orig$probs[, 3] + mir$probs[, 1])
+}
+
+# Apply optional mirrored Elastic-Net head + motivation calibrator (exact step 07 parity)
+enet_head <- outcome_result$pooled$mirrored_enet_head
+if (!is.null(enet_head) && requireNamespace("glmnet", quietly = TRUE)) {
+  dom_idx <- which(!is_intl)
+  if (length(dom_idx) > 0L) {
+    ep <- tryCatch(
+      predict_mirrored_enet_head(
+        enet_head, test_data[dom_idx, , drop = FALSE],
+        test_probs[dom_idx, 1], test_probs[dom_idx, 2], test_probs[dom_idx, 3]
+      ),
+      error = function(e) NULL
+    )
+    if (!is.null(ep)) {
+      test_probs[dom_idx, 1] <- ep$prob_H
+      test_probs[dom_idx, 2] <- ep$prob_D
+      test_probs[dom_idx, 3] <- ep$prob_A
+    }
+  }
+}
+mot_cal <- outcome_result$pooled$motivation_calibrator
+if (!is.null(mot_cal) &&
+    all(c("stakes_diff", "dead_diff", "rel_fight_diff") %in% names(test_data))) {
+  dom_idx <- which(!is_intl)
+  if (length(dom_idx) > 0L) {
+    cal_p <- apply_motivation_calibrator(
+      mot_cal, test_probs[dom_idx, 1], test_probs[dom_idx, 2], test_probs[dom_idx, 3],
+      test_data$stakes_diff[dom_idx], test_data$dead_diff[dom_idx], test_data$rel_fight_diff[dom_idx]
+    )
+    test_probs[dom_idx, 1] <- cal_p$prob_H
+    test_probs[dom_idx, 2] <- cal_p$prob_D
+    test_probs[dom_idx, 3] <- cal_p$prob_A
   }
 }
 

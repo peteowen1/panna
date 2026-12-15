@@ -225,6 +225,37 @@ if (nrow(fixtures) == 0) {
     probs[idx, 3] <- (orig$pA + mir$pH) / 2
   }
 
+  # Optional orthogonal 2x H/A mirrored sparse Elastic-Net head (domestic matches)
+  # Backward-compatible: skips cleanly if older 06_outcome_model.rds lacks it or
+  # if glmnet is unavailable.
+  enet_head <- outcome_result$pooled$mirrored_enet_head
+  if (!is.null(enet_head) && requireNamespace("glmnet", quietly = TRUE)) {
+    dom_idx <- which(!is_intl)
+    if (length(dom_idx) > 0L) {
+      enet_p <- tryCatch(
+        predict_mirrored_enet_head(
+          enet_head,
+          fixtures[dom_idx, , drop = FALSE],
+          probs[dom_idx, 1], probs[dom_idx, 2], probs[dom_idx, 3]
+        ),
+        error = function(e) {
+          warning("Mirrored Elastic-Net head skipped (graceful fallback to XGBoost): ",
+                  conditionMessage(e), call. = FALSE)
+          NULL
+        }
+      )
+      if (!is.null(enet_p)) {
+        probs[dom_idx, 1] <- enet_p$prob_H
+        probs[dom_idx, 2] <- enet_p$prob_D
+        probs[dom_idx, 3] <- enet_p$prob_A
+        message(sprintf(
+          "  Applied mirrored Elastic-Net head (alpha=%.2f, lambda=%.4f, w=%.3f) to %d domestic match(es)",
+          enet_head$best_alpha, enet_head$best_lam, enet_head$best_w, length(dom_idx)
+        ))
+      }
+    }
+  }
+
   # Optional antisymmetric 3-way late-season motivation calibration (domestic matches)
   mot_cal <- outcome_result$pooled$motivation_calibrator
   if (!is.null(mot_cal) &&
