@@ -58,6 +58,7 @@ if (!exists("run_steps", inherits = FALSE)) {
     step_06_fit_outcome_model        = TRUE,
     step_07_predict_fixtures         = TRUE,
     step_07b_snapshot_predictions    = FALSE,  # Opt-in: archive dated predictions.parquet snapshot (panna#178)
+    step_07c_predict_corners         = FALSE,  # Opt-in: Wave 2 mirrored Elastic-Net Football Corners (panna#587)
     step_08_evaluate_model           = TRUE,
     step_09_upload_predictions       = FALSE,  # Opt-in: upload to GitHub
     step_10_export_blog_data         = FALSE,  # Opt-in: export blog parquets
@@ -359,6 +360,12 @@ step_results[[7]] <- run_pipeline_step("predict_fixtures", 7, function() {
 
 step_results[["7b"]] <- run_pipeline_step("snapshot_predictions", "7b", function() {
   source("data-raw/match-predictions-opta/07b_snapshot_predictions.R", local = TRUE)
+})
+
+# 11c. Step 7c: Predict Football Corners (Wave 2 Mirrored Elastic-Net, panna#587) ----
+# Non-fatal opt-in step (requires Football-Data Euro-10 archive on disk).
+step_results[["7c"]] <- run_pred_step_optional("predict_corners", "7c", function() {
+  source("data-raw/match-predictions-opta/07c_predict_corners.R", local = TRUE)
 })
 
 # 12. Step 8: Evaluate Model ----
