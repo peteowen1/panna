@@ -391,6 +391,7 @@ jobs:
               # that existed on a given historical date, same pattern as
               # 12b/12c below for WC2026 minutes/team-strength.
               step_07b_snapshot_predictions  = TRUE,
+              step_07c_predict_corners       = FALSE,
               step_08_evaluate_model         = TRUE,
               step_09_upload_predictions     = TRUE,
               step_10_export_blog_data       = TRUE,
