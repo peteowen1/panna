@@ -705,3 +705,126 @@ test_that("step 02 and 02b scripts supplement played lineups from opta_lineups.p
   pos_lu <- regexpr("supplement_played_lineups\\(", src02b)
   expect_true(pos_batch > 0L && pos_lu > pos_batch)
 })
+
+
+test_that(".attach_asof_weekly_snapshots enforces strict pre-match R005 lookup and fails if missing", {
+  skip_if_not_installed("arrow")
+  skip_if_not_installed("data.table")
+
+  pq <- tempfile(fileext = ".parquet")
+  on.exit(unlink(pq), add = TRUE)
+
+  snaps <- data.frame(
+    player_id = c("p1", "p1", "p1", "p2"),
+    snapshot_date = as.Date(c("2025-08-10", "2025-08-17", "2025-08-24", "2025-08-17")),
+    epr = c(0.10, 0.25, 0.99, 0.40),
+    epr_offensive = c(0.06, 0.15, 0.60, 0.20),
+    epr_defensive = c(0.04, 0.10, 0.39, 0.20),
+    stringsAsFactors = FALSE
+  )
+  arrow::write_parquet(snaps, pq)
+
+  # Match on 2025-08-17 -> ref_ = 2025-08-16: must get 2025-08-10 snapshot (NOT 2025-08-17).
+  # Match on 2025-08-18 -> ref_ = 2025-08-17: gets 2025-08-17 snapshot.
+  # p2 on 2025-08-17 -> ref_ = 2025-08-16: no prior snapshot -> NA.
+  # Upcoming row (ref_ = NA): stays NA.
+  lu <- data.table::data.table(
+    i_ = 1:4,
+    player_id = c("p1", "p1", "p2", "p1"),
+    ref_ = as.Date(c("2025-08-16", "2025-08-17", "2025-08-16", NA))
+  )
+
+  suppressMessages(
+    panna:::.attach_asof_weekly_snapshots(
+      lu, pq, c("epr", "epr_offensive", "epr_defensive"), "EPR"
+    )
+  )
+
+  expect_equal(lu$asof_epr, c(0.10, 0.25, NA_real_, NA_real_))
+  expect_equal(lu$asof_epr_offensive, c(0.06, 0.15, NA_real_, NA_real_))
+  expect_equal(lu$asof_epr_defensive, c(0.04, 0.10, NA_real_, NA_real_))
+
+  expect_error(
+    panna:::.attach_asof_weekly_snapshots(
+      lu, file.path(tempdir(), "does_not_exist_epr.parquet"),
+      c("epr", "epr_offensive", "epr_defensive"), "EPR"
+    ),
+    "R005"
+  )
+})
+
+
+test_that("step 02 section 5b attaches as-at EPR/PSR/SPM without requiring preloaded epr_dt", {
+  step02 <- file.path("..", "..", "data-raw", "match-predictions-opta", "02_player_ratings_to_team.R")
+  skip_if_not(file.exists(step02), "data-raw/ not present in installed tarball check")
+  skip_if_not_installed("arrow")
+  skip_if_not_installed("data.table")
+
+  src <- readLines(step02, warn = FALSE)
+  i0 <- grep("^# 5b\\. As-at ratings for played matches", src)
+  i1 <- grep("^# 6\\. Aggregate Ratings to Team Level", src)
+  expect_length(i0, 1L)
+  expect_length(i1, 1L)
+  block <- parse(text = src[i0:(i1 - 1L)])
+
+  tmp_dir <- tempfile("step02_5b_")
+  dir.create(tmp_dir, recursive = TRUE)
+  on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
+
+  arrow::write_parquet(
+    data.frame(
+      player_id = c("p1", "p1", "p2"),
+      snapshot_date = as.Date(c("2025-08-10", "2025-08-17", "2025-08-17")),
+      epr = c(0.12, 0.88, 0.30),
+      epr_offensive = c(0.07, 0.50, 0.15),
+      epr_defensive = c(0.05, 0.38, 0.15),
+      stringsAsFactors = FALSE
+    ),
+    file.path(tmp_dir, "opta_epr_weekly.parquet")
+  )
+  arrow::write_parquet(
+    data.frame(
+      player_id = c("p1", "p1"),
+      snapshot_date = as.Date(c("2025-08-11", "2025-08-17")),
+      psr = c(0.22, 0.77),
+      osr = c(0.12, 0.40),
+      dsr = c(0.10, 0.37),
+      stringsAsFactors = FALSE
+    ),
+    file.path(tmp_dir, "opta_psr_weekly.parquet")
+  )
+
+  # Run section 5b in an isolated env with NO epr_dt defined (regression test for
+  # dbf29422 moving seasonal EPR into .load_seasonal_epr()).
+  env <- new.env(parent = asNamespace("panna"))
+  env$opta_data_dir <- function() tmp_dir
+  env$played <- data.frame(
+    match_id = "m1",
+    match_date = as.Date("2025-08-17"),
+    season_end_year = 2026L,
+    stringsAsFactors = FALSE
+  )
+  env$lineups <- data.frame(
+    match_id = c("m1", "m1"),
+    player_id = c("p1", "p2"),
+    stringsAsFactors = FALSE
+  )
+  env$ratings <- data.frame(
+    player_id = c("p1", "p2"),
+    season_end_year = c(2025L, 2026L),
+    spm = c(0.31, 0.95),
+    stringsAsFactors = FALSE
+  )
+
+  suppressMessages(for (expr in block) eval(expr, env))
+
+  out <- env$lineups
+  # p1 gets strictly pre-match EPR (0.12) and PSR (0.22), plus previous-season SPM (0.31)
+  expect_equal(out$asof_epr[out$player_id == "p1"], 0.12)
+  expect_equal(out$asof_psr[out$player_id == "p1"], 0.22)
+  expect_equal(out$asof_spm[out$player_id == "p1"], 0.31)
+  # p2 has only a match-day EPR snapshot and same-season SPM -> zero-filled (no leakage)
+  expect_equal(out$asof_epr[out$player_id == "p2"], 0)
+  expect_equal(out$asof_psr[out$player_id == "p2"], 0)
+  expect_equal(out$asof_spm[out$player_id == "p2"], 0)
+})

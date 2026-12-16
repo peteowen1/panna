@@ -1767,6 +1767,66 @@ calibration_table <- function(y_true, prob_matrix, n_bins = 10L) {
   dt[]
 }
 
+#' Attach strictly-prior weekly rating snapshots onto played lineup rows (R005)
+#'
+#' Reads only `player_id`, `snapshot_date`, and `cols` from `parquet_path` via
+#' Arrow, releases Arrow's memory pool on exit, and performs a rolling
+#' `data.table` join (`roll = Inf`) matching each played lineup row
+#' (`!is.na(ref_)`) to the latest snapshot on or before `ref_`
+#' (`match_date - 1L`). Adds `asof_<col>` columns to `lu` by reference.
+#'
+#' @param lu A `data.table` of lineups with `i_`, `player_id`, and `ref_` (Date).
+#' @param parquet_path Path to a weekly snapshot parquet (`opta_epr_weekly.parquet`
+#'   or `opta_psr_weekly.parquet`).
+#' @param cols Character vector of rating columns to attach.
+#' @param label Short label for progress messages and errors (e.g. `"EPR"`, `"PSR"`).
+#' @return `lu` invisibly, modified by reference with `asof_<col>` columns.
+#' @keywords internal
+.attach_asof_weekly_snapshots <- function(lu, parquet_path, cols, label) {
+  if (!file.exists(parquet_path)) {
+    stop(sprintf(
+      "%s not found at %s -- needed for leak-free as-at %s in training rows (R005). ",
+      basename(parquet_path), parquet_path, label),
+      "On GHA add it to predictions-pipeline.yml's download list.",
+      call. = FALSE)
+  }
+  if (!requireNamespace("arrow", quietly = TRUE)) {
+    stop(sprintf("arrow package not available -- required to read %s",
+                 basename(parquet_path)), call. = FALSE)
+  }
+  on.exit(tryCatch(arrow::default_memory_pool()$ReleaseUnused(), error = function(e) NULL),
+          add = TRUE)
+
+  sn <- data.table::as.data.table(arrow::read_parquet(
+    parquet_path,
+    col_select = c("player_id", "snapshot_date", cols)
+  ))
+  if (!inherits(sn[["snapshot_date"]], "Date")) {
+    data.table::set(sn, j = "snapshot_date", value = as.Date(sn[["snapshot_date"]]))
+  }
+  data.table::setkeyv(sn, c("player_id", "snapshot_date"))
+  keep <- which(!is.na(lu[["ref_"]]))
+  q <- data.table::data.table(
+    i_ = lu[["i_"]][keep],
+    player_id = lu[["player_id"]][keep],
+    snapshot_date = lu[["ref_"]][keep]
+  )
+  hit <- sn[q, on = c("player_id", "snapshot_date"), roll = Inf]
+  for (cc in cols) {
+    ac <- paste0("asof_", cc)
+    data.table::set(lu, j = ac, value = rep(NA_real_, nrow(lu)))
+    if (nrow(hit) > 0L) {
+      data.table::set(lu, i = as.integer(hit[["i_"]]), j = ac, value = as.numeric(hit[[cc]]))
+    }
+  }
+  n_hit <- if (nrow(hit) > 0L) sum(!is.na(hit[[cols[1L]]])) else 0L
+  pct_hit <- if (nrow(hit) > 0L) 100 * mean(!is.na(hit[[cols[1L]]])) else 0
+  message(sprintf("  As-at %s: %d of %d played lineup rows had a snapshot before the match (%.1f%%)",
+                  label, n_hit, nrow(hit), pct_hit))
+  rm(sn, q, hit)
+  invisible(lu)
+}
+
 #' Build each team's latest starting XI from opta_lineups.parquet + played lineups
 #'
 #' Uses Arrow C++ column projection + row filtering (`is_starter == TRUE & !is.na(team_id)`)
