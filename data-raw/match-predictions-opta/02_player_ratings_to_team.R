@@ -137,7 +137,6 @@ if (is.data.frame(seasonal_data)) {
          call. = FALSE)
   }
   epr_seasonal <- .load_seasonal_epr(epr_path)
-  epr_w <- NULL
   ratings <- merge(ratings, as.data.frame(epr_seasonal),
                     by = c("player_id", "season_end_year"), all.x = TRUE)
   # TODO(panna#74): NA→0 imputation here violates the no-silent-imputation
@@ -325,35 +324,16 @@ lu_dt[, ref_ := md_ - 1L]
 lu_dt[, i_ := .I]
 
 # Latest snapshot on or before ref_ (= strictly before the match day).
-.attach_asof <- function(lu, snaps, cols, label) {
-  sn <- data.table::as.data.table(snaps)[, c("player_id", "snapshot_date", cols), with = FALSE]
-  sn[, snapshot_date := as.Date(snapshot_date)]
-  data.table::setkey(sn, player_id, snapshot_date)
-  q <- lu[!is.na(ref_), .(i_, player_id, snapshot_date = ref_)]
-  hit <- sn[q, on = .(player_id, snapshot_date), roll = Inf]
-  for (cc in cols) {
-    ac <- paste0("asof_", cc)
-    lu[, (ac) := NA_real_]
-    lu[hit$i_, (ac) := hit[[cc]]]
-  }
-  message(sprintf("  As-at %s: %d of %d played lineup rows had a snapshot before the match (%.1f%%)",
-                  label, sum(!is.na(hit[[cols[1]]])), nrow(hit), 100 * mean(!is.na(hit[[cols[1]]]))))
-  invisible(lu)
-}
-if (!exists("epr_dt")) stop("EPR weekly snapshots were not loaded (non-standard ratings cache); ",
-                            "cannot build as-at EPR for training rows (R005).", call. = FALSE)
-.attach_asof(lu_dt, epr_dt[, .(player_id, snapshot_date, epr, epr_offensive, epr_defensive)],
-             c("epr", "epr_offensive", "epr_defensive"), "EPR")
-rm(epr_w, epr_dt); gc(verbose = FALSE)   # ~1 GB; the fixture path re-reads EPR
+epr_w_path <- file.path(opta_data_dir(), "opta_epr_weekly.parquet")
+.attach_asof_weekly_snapshots(
+  lu_dt, epr_w_path, c("epr", "epr_offensive", "epr_defensive"), "EPR"
+)
+gc(verbose = FALSE)
 psr_w_path <- file.path(opta_data_dir(), "opta_psr_weekly.parquet")
-if (!file.exists(psr_w_path)) {
-  stop("opta_psr_weekly.parquet not found at ", psr_w_path,
-       " -- needed for leak-free as-at PSR in training rows (R005). On GHA add it to ",
-       "predictions-pipeline.yml's download list.", call. = FALSE)
-}
-psr_w <- arrow::read_parquet(psr_w_path, col_select = c("player_id", "snapshot_date", "psr", "osr", "dsr"))
-.attach_asof(lu_dt, psr_w, c("psr", "osr", "dsr"), "PSR")
-rm(psr_w); gc(verbose = FALSE)
+.attach_asof_weekly_snapshots(
+  lu_dt, psr_w_path, c("psr", "osr", "dsr"), "PSR"
+)
+gc(verbose = FALSE)
 # SPM: previous season's value, keyed on the match's season.
 spm_prev <- data.table::as.data.table(ratings)[!is.na(spm), .(player_id, sey_ = as.integer(season_end_year) + 1L,
                                                                asof_spm = spm)]
