@@ -1,6 +1,6 @@
 # 07c_predict_corners.R
-# Fit and score the Wave 2 Mirrored Elastic-Net Football Corners model
-# (h4_mirrored_enet_team_corners_maxsharpe, panna#587) on upcoming fixtures.
+# Fit and score the Wave 3 Dual-Head Mirrored Elastic-Net Football Corners model
+# (h5_dual_head_sym_tot_enet_residual) on upcoming fixtures.
 #
 # Combines strictly causal date-batched NB-Kalman corners/shots/fouls/Elo
 # features from Football-Data Euro-10 archives (2021-22..2026-27) with strictly
@@ -227,11 +227,15 @@ corners_model <- fit_corners_mirrored_enet(
 )
 
 message(sprintf(
-  "  Fitted %s (n_train=%d, enet_active=%s, alpha=%.2f, lambda=%.4f, w=%.2f, r_tot=%.2f, cv_dLL=%+.6f)",
+  "  Fitted %s (n_train=%d, enet_active=%s, alpha=%.2f, lam=%.4f, wt=%.2f, sym_alp=%.2f, sym_lam=%.3f, ws=%.2f, r_tot=%.2f, cv_dLL=%+.6f)",
   corners_model$model_version, corners_model$n_train, corners_model$enet_active,
   ifelse(is.finite(corners_model$best_alpha), corners_model$best_alpha, NA_real_),
   ifelse(is.finite(corners_model$best_lam), corners_model$best_lam, NA_real_),
-  corners_model$best_w, corners_model$r_tot, corners_model$cv_delta_ll
+  corners_model$best_wt,
+  ifelse(is.finite(corners_model$best_sym_alp), corners_model$best_sym_alp, NA_real_),
+  ifelse(is.finite(corners_model$best_sym_lam), corners_model$best_sym_lam, NA_real_),
+  corners_model$best_ws,
+  corners_model$r_tot, corners_model$cv_delta_ll
 ))
 
 saveRDS(corners_model, corners_model_path)

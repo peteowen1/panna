@@ -1,5 +1,5 @@
-# Tests for Wave 2 Exact H/A Mirrored Sparse Elastic-Net Football Corners
-# (h4_mirrored_enet_team_corners_maxsharpe, panna#587)
+# Tests for Wave 3 Exact H/A Mirrored Dual-Head Sparse Elastic-Net Football Corners
+# (h5_dual_head_sym_tot_enet_residual)
 
 .make_synthetic_corners_data <- function(n = 360L, seed = 2026L) {
   set.seed(seed)
@@ -113,14 +113,20 @@ test_that("fit_corners_mirrored_enet and predict_corners_mirrored_enet preserve 
     alpha_grid = c(0.05, 0.15),
     lambda_grid = c(0.08, 0.02, 0.005),
     w_grid = c(0.25, 0.50),
+    sym_alpha_grid = c(0.25, 0.50),
+    sym_lambda_grid = c(0.20, 0.08),
+    w_sym_grid = c(0.00, 0.35),
     min_season_n = 30L
   )
 
   expect_s3_class(mod, "panna_corners_mirrored_enet")
   expect_true(isTRUE(mod$enet_active))
-  expect_identical(mod$model_version, "corners_v2_kalman_nb_mirrored_enet")
+  expect_identical(mod$model_version, "corners_v3_kalman_nb_dual_head_enet")
+  expect_true(!is.null(mod$sym_fit) && !is.null(mod$sym_stats))
   expect_true(is.finite(mod$r_tot) && mod$r_tot >= 10.0 && mod$r_tot <= 300.0)
   expect_true(mod$best_w %in% c(0.25, 0.50))
+  expect_true(mod$best_ws %in% c(0.00, 0.35))
+  expect_true(mod$best_wt + mod$best_ws <= 0.90 + 1e-9)
 
   # Score test slice
   te <- syn[1:40, , drop = FALSE]
@@ -190,6 +196,29 @@ test_that("fit_corners_mirrored_enet and predict_corners_mirrored_enet preserve 
   }
   p_eq <- predict_corners_mirrored_enet(mod, eq_row)
   expect_equal(p_eq$exp_home_corners, p_eq$exp_away_corners, tolerance = 1e-12)
+
+  # Force active Head 2 (best_ws > 0) and verify exact H/A mirror symmetry + H+A == Total
+  mod_sym <- mod
+  mod_sym$best_wt <- 0.15
+  mod_sym$best_ws <- 0.45
+  ps_o <- predict_corners_mirrored_enet(mod_sym, te)
+  ps_m <- predict_corners_mirrored_enet(mod_sym, te_mir)
+  expect_equal(ps_o$exp_home_corners + ps_o$exp_away_corners, ps_o$exp_total_corners, tolerance = 1e-12)
+  expect_equal(ps_o$exp_home_corners, ps_m$exp_away_corners, tolerance = 1e-12)
+  expect_equal(ps_o$exp_away_corners, ps_m$exp_home_corners, tolerance = 1e-12)
+  expect_equal(ps_o$exp_total_corners, ps_m$exp_total_corners, tolerance = 1e-12)
+  expect_equal(ps_o$prob_over_95, ps_m$prob_over_95, tolerance = 1e-12)
+
+  # Backward compatibility with legacy Wave 2 model objects (sym_fit = NULL)
+  mod_v2 <- mod
+  mod_v2$sym_fit <- NULL
+  mod_v2$sym_stats <- NULL
+  mod_v2$best_ws <- 0.0
+  mod_v2$model_version <- "corners_v2_kalman_nb_mirrored_enet"
+  pv2 <- predict_corners_mirrored_enet(mod_v2, te[1:5, , drop = FALSE])
+  expect_equal(nrow(pv2), 5L)
+  expect_true(all(pv2$enet_applied))
+  expect_true(all(is.finite(pv2$exp_total_corners)))
 })
 
 test_that("predict_corners_mirrored_enet handles missing Opta columns, NAs, Inf, single/zero rows, and base fallback", {

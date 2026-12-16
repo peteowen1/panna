@@ -2,7 +2,7 @@
 % Please edit documentation in R/corners_mirrored_enet.R
 \name{fit_corners_mirrored_enet}
 \alias{fit_corners_mirrored_enet}
-\title{Fit Exact Home/Away Mirrored Sparse Elastic-Net Football Corners Model}
+\title{Fit Exact Home/Away Mirrored Dual-Head Sparse Elastic-Net Football Corners Model}
 \usage{
 fit_corners_mirrored_enet(
   train_df,
@@ -10,6 +10,10 @@ fit_corners_mirrored_enet(
   alpha_grid = c(0.05, 0.15, 0.35),
   lambda_grid = c(0.08, 0.04, 0.02, 0.01, 0.005),
   w_grid = c(0.15, 0.25, 0.35, 0.5, 0.65),
+  sym_alpha_grid = c(0.25, 0.5),
+  sym_lambda_grid = c(0.2, 0.12, 0.08, 0.05),
+  w_team_grid = NULL,
+  w_sym_grid = c(0, 0.25, 0.4, 0.55),
   max_cv_seasons = 4L,
   min_season_n = 200L,
   use_enet = TRUE
@@ -29,8 +33,21 @@ a training row (default \code{8L}; ignored if \code{min_n_c} is absent).}
 \item{lambda_grid}{Decreasing numeric vector of regularization penalties
 (default \code{c(0.08, 0.04, 0.02, 0.01, 0.005)}).}
 
-\item{w_grid}{Numeric vector of blend weights on the mirrored Elastic-Net
-team-corner head (default \code{c(0.15, 0.25, 0.35, 0.50, 0.65)}).}
+\item{w_grid}{Numeric vector of Stage 1 candidate blend weights on the
+mirrored team-corner head (default \code{c(0.15, 0.25, 0.35, 0.50, 0.65)}).}
+
+\item{sym_alpha_grid}{Numeric vector of Head 2 symmetric total-corners
+Elastic-Net mixing values (default \code{c(0.25, 0.50)}).}
+
+\item{sym_lambda_grid}{Decreasing numeric vector of Head 2 regularization
+penalties (default \code{c(0.20, 0.12, 0.08, 0.05)}).}
+
+\item{w_team_grid}{Numeric vector of Stage 2 blend weights on Head 1 team
+corners (default \code{c(0.15, 0.25, 0.35)} when \code{w_grid} is default,
+otherwise inherits \code{w_grid}).}
+
+\item{w_sym_grid}{Numeric vector of Stage 2 blend weights on Head 2 symmetric
+total-corners residual (default \code{c(0.00, 0.25, 0.40, 0.55)}).}
 
 \item{max_cv_seasons}{Maximum number of most recent full seasons used as
 LOSO CV folds (default \code{4L}).}
@@ -45,15 +62,19 @@ only the \code{corners_v2_kalman_nb} base ensemble with \code{best_w = 0}.}
 Object of class \code{"panna_corners_mirrored_enet"}.
 }
 \description{
-Fits the Wave 2 Football Corners model (\code{h4_mirrored_enet_team_corners_maxsharpe}):
-a Corners v2 Pure-Fundamentals NB-GLM 50/50 ensemble blended with an exact
-2x home/away-mirrored sparse Elastic-Net team-corner Poisson GLM combining
-causal Kalman corners/shots/fouls, shot-to-corner EB, Confirmed-XI Opta
-crosses/box touches/blocks/clearances/aerials, open-play xG, and EPR
-dominance. Hyperparameters \verb{(alpha, lambda, w)} are selected strictly via
-leave-one-season-out (LOSO) CV minimizing \code{0.5 * t_all + max_season_t}
-(max-Sharpe worst-season ISO match-week cluster-t). Falls back gracefully
-to \code{corners_v2_kalman_nb} if \code{glmnet} is unavailable or \code{use_enet = FALSE}.
+Fits the Wave 3 Football Corners model (\code{h5_dual_head_sym_tot_enet_residual}):
+a Corners v2 Pure-Fundamentals NB-GLM 50/50 ensemble blended with two exact
+home/away mirror-symmetric Elastic-Net heads: (1) a 2x H/A-mirrored sparse
+Elastic-Net team-corner Poisson GLM combining causal Kalman corners/shots/fouls,
+shot-to-corner EB, Confirmed-XI Opta crosses/box touches/blocks/clearances/aerials,
+open-play xG, and EPR dominance, and (2) a strictly symmetric total-corners
+sparse Elastic-Net Poisson residual GLM (\code{offset = log(mu_base_tot)})
+combining \code{0.5 * (Mh + Ma)} plus trailing-favorite mismatch and
+wing-cross/box-touch style-clash interactions. Hyperparameters and blend weights
+\verb{(w_team, w_sym)} are selected strictly via leave-one-season-out (LOSO) CV
+minimizing \code{0.5 * t_all + max_season_t} (max-Sharpe worst-season ISO
+match-week cluster-t). Falls back gracefully to \code{corners_v2_kalman_nb} if
+\code{glmnet} is unavailable or \code{use_enet = FALSE}.
 }
 \seealso{
 Other match prediction:

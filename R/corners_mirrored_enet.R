@@ -1,23 +1,29 @@
-# Exact Home/Away Mirrored Sparse Elastic-Net Football Corners Model
-# ====================================================================
-# Production port of Football Corners Wave 2 champion (panna#587,
-# h4_mirrored_enet_team_corners_maxsharpe):
+# Exact Home/Away Mirrored Dual-Head Sparse Elastic-Net Football Corners Model
+# ============================================================================
+# Production port of Football Corners Wave 3 champion
+# (h5_dual_head_sym_tot_enet_residual):
 #   - Base model: Corners v2 Pure-Fundamentals NB-GLM 50/50 ensemble
 #     (direct total-corners NB-GLM + separate home/away corner NB-GLMs on
 #     strictly causal date-batched unclipped NB-Kalman channels & causal Elo).
-#   - Mirrored head: Exact 2x H/A mirrored sparse Elastic-Net team-corner
-#     Poisson GLM (glmnet on 2*N pooled team-match observations combining
-#     Kalman corners/shots/fouls, shot-to-corner EB, Confirmed-XI Opta
+#   - Head 1 (Mirrored Team Corners): Exact 2x H/A mirrored sparse Elastic-Net
+#     team-corner Poisson GLM (glmnet on 2*N pooled team-match observations
+#     combining Kalman corners/shots/fouls, shot-to-corner EB, Confirmed-XI Opta
 #     crosses/box touches/blocks/clearances/aerials, open-play xG, and EPR
 #     dominance).
-#   - Selection: (alpha, lambda, w) selected strictly via leave-one-season-out
-#     (LOSO) CV minimizing 0.5 * t_all + max_season_t (max-Sharpe worst-season
-#     ISO match-week cluster-t), with MLE Negative-Binomial dispersion r_tot.
+#   - Head 2 (Symmetric Total-Corners Residual): Strictly H/A mirror-invariant
+#     total-corners sparse Elastic-Net Poisson GLM with offset = log(mu_base_tot),
+#     combining 0.5*(Mh + Ma) plus trailing-favorite mismatch and wing-cross /
+#     box-touch style-clash interactions (epr^2, elo^2, cross*clr, box*blk,
+#     epr_fav*clr, epr_fav*blk).
+#   - Selection: All Elastic-Net hyperparameters and dual-head blend weights
+#     (w_team, w_sym) selected strictly via leave-one-season-out (LOSO) CV
+#     minimizing 0.5 * t_all + max_season_t (max-Sharpe worst-season ISO
+#     match-week cluster-t), with MLE Negative-Binomial dispersion r_tot.
 #
 # Locked 2025-26 Euro-10 OOS holdout (n = 3,450, R005/R017 clean as-of):
-#   - NB Count LL : 2.61185 -> 2.61150 (-0.000356, cluster bootstrap p = 0.0050)
-#   - Betfair Closing Corners O/U (8.5+10.5, n = 2,378): -0.00097 -> -0.00115
-#   - Betfair Closing 3-Way Corners (<=9/10-12/>=13): -0.01158 -> -0.01186
+#   - NB Count LL : 2.61185 -> 2.61144 (-0.000418, cluster bootstrap p = 0.0460)
+#   - Betfair Closing Corners O/U (8.5+10.5, n = 2,378): -0.00097 -> -0.00120
+#   - Betfair Closing 3-Way Corners (<=9/10-12/>=13): -0.01158 -> -0.01214
 
 .corners_base_cols <- function() {
   list(
@@ -419,6 +425,58 @@
   Mh[] <- pmax(-4.0, pmin(4.0, Mh))
   Ma[] <- pmax(-4.0, pmin(4.0, Ma))
   list(Mh = Mh, Ma = Ma, stats = stats_obj, hf = hf)
+}
+
+.corners_build_sym_tot_mat <- function(df, tm, sym_stats = NULL) {
+  n <- nrow(df)
+  nm <- names(df)
+  sv <- function(cn) {
+    if (cn %in% nm) suppressWarnings(as.numeric(df[[cn]])) else rep(NA_real_, n)
+  }
+  epr <- sv("epr_diff")
+  elo <- sv("elo_diff")
+  S_base <- 0.5 * (tm$Mh + tm$Ma)
+
+  extra <- cbind(
+    epr_sq        = epr^2,
+    elo_sq        = elo^2,
+    cross_x_clr   = sv("home_sk_att_crosses") * sv("away_sk_def_clearances") +
+                    sv("away_sk_att_crosses") * sv("home_sk_def_clearances"),
+    box_x_blk     = sv("home_sk_att_touches_opp_box") * sv("away_sk_def_blocks") +
+                    sv("away_sk_att_touches_opp_box") * sv("home_sk_def_blocks"),
+    epr_fav_x_clr = pmax(0.0, epr) * sv("away_sk_def_clearances") +
+                    pmax(0.0, -epr) * sv("home_sk_def_clearances"),
+    epr_fav_x_blk = pmax(0.0, epr) * sv("away_sk_def_blocks") +
+                    pmax(0.0, -epr) * sv("home_sk_def_blocks")
+  )
+  pe <- ncol(extra)
+  if (is.null(sym_stats)) {
+    keep <- apply(S_base, 2L, stats::sd) > 1e-4
+    keep[!is.finite(keep)] <- FALSE
+    med <- vapply(seq_len(pe), function(j) {
+      ok <- is.finite(extra[, j])
+      if (any(ok)) mean(extra[ok, j]) else 0.0
+    }, numeric(1L))
+    for (j in seq_len(pe)) {
+      b <- !is.finite(extra[, j])
+      if (any(b)) extra[b, j] <- med[j]
+    }
+    sd_ <- vapply(seq_len(pe), function(j) stats::sd(extra[, j]), numeric(1L))
+    sd_[!is.finite(sd_) | sd_ < 1e-6] <- 1.0
+    sym_stats <- list(
+      keep = keep, med = med, sd_ = sd_,
+      colnames = c(colnames(S_base)[keep], colnames(extra))
+    )
+  } else {
+    for (j in seq_len(pe)) {
+      b <- !is.finite(extra[, j])
+      if (any(b)) extra[b, j] <- sym_stats$med[j]
+    }
+  }
+  extra <- sweep(sweep(extra, 2L, sym_stats$med, "-"), 2L, sym_stats$sd_, "/")
+  extra[] <- pmax(-4.0, pmin(4.0, extra))
+  X <- cbind(S_base[, sym_stats$keep, drop = FALSE], extra)
+  list(X = X, stats = sym_stats)
 }
 
 .corners_fit_base <- function(tr) {
@@ -979,14 +1037,19 @@ build_corners_causal_features <- function(matches_df, fixtures_df = NULL) {
 }
 
 
-#' Fit Exact Home/Away Mirrored Sparse Elastic-Net Football Corners Model
+#' Fit Exact Home/Away Mirrored Dual-Head Sparse Elastic-Net Football Corners Model
 #'
-#' Fits the Wave 2 Football Corners model (`h4_mirrored_enet_team_corners_maxsharpe`):
-#' a Corners v2 Pure-Fundamentals NB-GLM 50/50 ensemble blended with an exact
-#' 2x home/away-mirrored sparse Elastic-Net team-corner Poisson GLM combining
+#' Fits the Wave 3 Football Corners model (`h5_dual_head_sym_tot_enet_residual`):
+#' a Corners v2 Pure-Fundamentals NB-GLM 50/50 ensemble blended with two exact
+#' home/away mirror-symmetric Elastic-Net heads:
+#' (1) a 2x H/A-mirrored sparse Elastic-Net team-corner Poisson GLM combining
 #' causal Kalman corners/shots/fouls, shot-to-corner EB, Confirmed-XI Opta
 #' crosses/box touches/blocks/clearances/aerials, open-play xG, and EPR
-#' dominance. Hyperparameters `(alpha, lambda, w)` are selected strictly via
+#' dominance, and
+#' (2) a strictly symmetric total-corners sparse Elastic-Net Poisson residual
+#' GLM (`offset = log(mu_base_tot)`) combining `0.5 * (Mh + Ma)` plus
+#' trailing-favorite mismatch and wing-cross/box-touch style-clash interactions.
+#' Hyperparameters and blend weights `(w_team, w_sym)` are selected strictly via
 #' leave-one-season-out (LOSO) CV minimizing `0.5 * t_all + max_season_t`
 #' (max-Sharpe worst-season ISO match-week cluster-t). Falls back gracefully
 #' to `corners_v2_kalman_nb` if `glmnet` is unavailable or `use_enet = FALSE`.
@@ -996,12 +1059,21 @@ build_corners_causal_features <- function(matches_df, fixtures_df = NULL) {
 #'   features.
 #' @param min_matches Minimum causal corner match count (`min_n_c`) to include
 #'   a training row (default `8L`; ignored if `min_n_c` is absent).
-#' @param alpha_grid Numeric vector of Elastic-Net mixing values (default
+#' @param alpha_grid Numeric vector of Head 1 Elastic-Net mixing values (default
 #'   `c(0.05, 0.15, 0.35)`).
-#' @param lambda_grid Decreasing numeric vector of regularization penalties
+#' @param lambda_grid Decreasing numeric vector of Head 1 regularization penalties
 #'   (default `c(0.08, 0.04, 0.02, 0.01, 0.005)`).
-#' @param w_grid Numeric vector of blend weights on the mirrored Elastic-Net
-#'   team-corner head (default `c(0.15, 0.25, 0.35, 0.50, 0.65)`).
+#' @param w_grid Numeric vector of Stage 1 candidate blend weights on the
+#'   mirrored team-corner head (default `c(0.15, 0.25, 0.35, 0.50, 0.65)`).
+#' @param sym_alpha_grid Numeric vector of Head 2 symmetric total-corners
+#'   Elastic-Net mixing values (default `c(0.25, 0.50)`).
+#' @param sym_lambda_grid Decreasing numeric vector of Head 2 regularization
+#'   penalties (default `c(0.20, 0.12, 0.08, 0.05)`).
+#' @param w_team_grid Numeric vector of Stage 2 blend weights on Head 1 team
+#'   corners (default `c(0.15, 0.25, 0.35)` when `w_grid` is default, otherwise
+#'   inherits `w_grid`).
+#' @param w_sym_grid Numeric vector of Stage 2 blend weights on Head 2 symmetric
+#'   total-corners residual (default `c(0.00, 0.25, 0.40, 0.55)`).
 #' @param max_cv_seasons Maximum number of most recent full seasons used as
 #'   LOSO CV folds (default `4L`).
 #' @param min_season_n Minimum matches for a season to qualify as a full LOSO
@@ -1016,9 +1088,16 @@ fit_corners_mirrored_enet <- function(train_df,
                                       alpha_grid = c(0.05, 0.15, 0.35),
                                       lambda_grid = c(0.08, 0.04, 0.02, 0.01, 0.005),
                                       w_grid = c(0.15, 0.25, 0.35, 0.50, 0.65),
+                                      sym_alpha_grid = c(0.25, 0.50),
+                                      sym_lambda_grid = c(0.20, 0.12, 0.08, 0.05),
+                                      w_team_grid = NULL,
+                                      w_sym_grid = c(0.00, 0.25, 0.40, 0.55),
                                       max_cv_seasons = 4L,
                                       min_season_n = 200L,
                                       use_enet = TRUE) {
+  if (is.null(w_team_grid)) {
+    w_team_grid <- if (missing(w_grid)) c(0.15, 0.25, 0.35) else w_grid
+  }
   tr <- .corners_prep_df(train_df)
   if (!all(c("HC", "AC") %in% names(tr))) {
     cli::cli_abort("fit_corners_mirrored_enet(): train_df must contain numeric HC and AC columns.")
@@ -1076,11 +1155,17 @@ fit_corners_mirrored_enet <- function(train_df,
         model_version = "corners_v2_kalman_nb",
         bm_full = bm_full,
         tm_stats = tm_full$stats,
+        sym_stats = NULL,
         glm_fit = NULL,
+        sym_fit = NULL,
         enet_active = FALSE,
         best_alpha = NA_real_,
         best_lam = NA_real_,
+        best_sym_alp = NA_real_,
+        best_sym_lam = NA_real_,
         best_w = 0.0,
+        best_wt = 0.0,
+        best_ws = 0.0,
         r_tot = r_base,
         r_base = r_base,
         cv_seasons = integer(0),
@@ -1116,11 +1201,15 @@ fit_corners_mirrored_enet <- function(train_df,
     tr_f <- tr[tr_idx, , drop = FALSE]
     va_f <- tr[va, , drop = FALSE]
     bm_f <- .corners_fit_base(tr_f)
+    pb_tr <- .corners_pred_base_host(bm_f, tr_f)$mu_tot
     pb_va <- .corners_pred_base_host(bm_f, va_f)$mu_tot
     tm_tr <- .corners_build_team_pair_mats(tr_f, NULL)
     tm_va <- .corners_build_team_pair_mats(va_f, tm_tr$stats)
+    sm_tr <- .corners_build_sym_tot_mat(tr_f, tm_tr, NULL)
+    sm_va <- .corners_build_sym_tot_mat(va_f, tm_va, sm_tr$stats)
     list(
       va = va,
+      pb_tr = pb_tr,
       pb_va = pb_va,
       X_pool = rbind(tm_tr$Mh, tm_tr$Ma),
       y_pool = c(tr_f$HC, tr_f$AC),
@@ -1128,7 +1217,10 @@ fit_corners_mirrored_enet <- function(train_df,
       Mh_va = tm_va$Mh,
       Ma_va = tm_va$Ma,
       oh_va = log(pmax(0.5, va_f$bh_c)),
-      oa_va = log(pmax(0.5, va_f$ba_c))
+      oa_va = log(pmax(0.5, va_f$ba_c)),
+      Xs_tr = sm_tr$X,
+      y_tot_tr = tr_f$tot_corners,
+      Xs_va = sm_va$X
     )
   })
 
@@ -1145,13 +1237,12 @@ fit_corners_mirrored_enet <- function(train_df,
   r_cv <- .corners_fit_mle_r(y_cv, oof_base)
   ll_base <- -stats::dnbinom(y_cv, size = r_cv, mu = oof_base, log = TRUE)
 
+  # Stage 1: Select Head 1 (Mirrored Team-Corner Elastic-Net)
   K <- length(lambda_grid)
-  best_score <- Inf
+  best_t_score <- Inf
   best_alpha <- alpha_grid[min(2L, length(alpha_grid))]
-  best_k <- min(3L, K)
-  best_w <- w_grid[min(3L, length(w_grid))]
-  best_oof <- oof_base
-  best_cv_dll <- 0.0
+  best_k <- min(2L, K)
+  oof_team_best <- oof_base
 
   for (alp in alpha_grid) {
     oof_m <- matrix(0.0, nrow = n_cv, ncol = K)
@@ -1174,20 +1265,70 @@ fit_corners_mirrored_enet <- function(train_df,
         t_all <- .corners_cluster_t(d, mw_cv)
         t_max <- max(vapply(cv_pos_by_fold, function(ix) .corners_cluster_t(d[ix], mw_cv[ix]), numeric(1L)))
         score <- 0.5 * t_all + t_max
-        if (is.finite(score) && score < best_score) {
-          best_score <- score
+        if (is.finite(score) && score < best_t_score) {
+          best_t_score <- score
           best_alpha <- alp
           best_k <- k
-          best_w <- w
-          best_oof <- mu_b
-          best_cv_dll <- mean(d)
+          oof_team_best <- oof_m[, k]
+        }
+      }
+    }
+  }
+
+  # Stage 2: Select Head 2 (Symmetric Total-Corners Residual Elastic-Net) & dual-head blend
+  Ks <- length(sym_lambda_grid)
+  best_score <- Inf
+  best_sym_alp <- sym_alpha_grid[1L]
+  best_sym_k <- min(2L, Ks)
+  best_wt <- w_team_grid[1L]
+  best_ws <- 0.0
+  best_oof <- oof_base
+  best_cv_dll <- 0.0
+
+  for (salp in sym_alpha_grid) {
+    oof_s <- matrix(0.0, nrow = n_cv, ncol = Ks)
+    for (fi in seq_along(folds)) {
+      fl <- folds[[fi]]
+      pos <- cv_pos_by_fold[[fi]]
+      gs <- glmnet::glmnet(
+        x = fl$Xs_tr, y = fl$y_tot_tr, offset = log(pmax(1.0, fl$pb_tr)),
+        family = "poisson", alpha = salp, lambda = sym_lambda_grid,
+        standardize = FALSE
+      )
+      oof_s[pos, ] <- stats::predict(
+        gs, newx = fl$Xs_va, newoffset = log(pmax(1.0, fl$pb_va)),
+        s = sym_lambda_grid, type = "response"
+      )
+    }
+    for (ks in seq_len(Ks)) {
+      for (wt in w_team_grid) {
+        for (ws in w_sym_grid) {
+          wb <- 1.0 - wt - ws
+          if (wb < 0.10 - 1e-9) next
+          mu_b <- wb * oof_base + wt * oof_team_best + ws * oof_s[, ks]
+          d <- -stats::dnbinom(y_cv, size = r_cv, mu = mu_b, log = TRUE) - ll_base
+          t_all <- .corners_cluster_t(d, mw_cv)
+          t_max <- max(vapply(cv_pos_by_fold, function(ix) .corners_cluster_t(d[ix], mw_cv[ix]), numeric(1L)))
+          score <- 0.5 * t_all + t_max
+          if (is.finite(score) && score < best_score) {
+            best_score <- score
+            best_sym_alp <- salp
+            best_sym_k <- ks
+            best_wt <- wt
+            best_ws <- ws
+            best_oof <- mu_b
+            best_cv_dll <- mean(d)
+          }
         }
       }
     }
   }
 
   best_lam <- lambda_grid[best_k]
+  best_sym_lam <- sym_lambda_grid[best_sym_k]
   tm_full <- .corners_build_team_pair_mats(tr, NULL)
+  sm_full <- .corners_build_sym_tot_mat(tr, tm_full, NULL)
+
   full_fit <- glmnet::glmnet(
     x = rbind(tm_full$Mh, tm_full$Ma),
     y = c(tr$HC, tr$AC),
@@ -1195,26 +1336,40 @@ fit_corners_mirrored_enet <- function(train_df,
     family = "poisson", alpha = best_alpha,
     lambda = lambda_grid[seq_len(best_k)], standardize = FALSE
   )
+  sym_fit <- glmnet::glmnet(
+    x = sm_full$X,
+    y = tr$tot_corners,
+    offset = log(pmax(1.0, pb_in$mu_tot)),
+    family = "poisson", alpha = best_sym_alp,
+    lambda = sym_lambda_grid[seq_len(best_sym_k)], standardize = FALSE
+  )
   r_tot <- .corners_fit_mle_r(y_cv, best_oof)
 
   structure(
     list(
-      name = "h4_mirrored_enet_team_corners_maxsharpe",
-      model_version = "corners_v2_kalman_nb_mirrored_enet",
+      name = "h5_dual_head_sym_tot_enet_residual",
+      model_version = "corners_v3_kalman_nb_dual_head_enet",
       bm_full = bm_full,
       tm_stats = tm_full$stats,
+      sym_stats = sm_full$stats,
       glm_fit = full_fit,
+      sym_fit = sym_fit,
       enet_active = TRUE,
       best_alpha = best_alpha,
       best_lam = best_lam,
-      best_w = best_w,
+      best_sym_alp = best_sym_alp,
+      best_sym_lam = best_sym_lam,
+      best_w = best_wt,
+      best_wt = best_wt,
+      best_ws = best_ws,
       r_tot = r_tot,
       r_base = r_base,
       cv_seasons = cv_seasons,
       cv_score = best_score,
       cv_delta_ll = best_cv_dll,
       n_train = n,
-      feature_names = tm_full$stats$colnames
+      feature_names = tm_full$stats$colnames,
+      sym_feature_names = sm_full$stats$colnames
     ),
     class = "panna_corners_mirrored_enet"
   )
@@ -1274,9 +1429,11 @@ predict_corners_mirrored_enet <- function(model, newdata) {
   hf <- .corners_extract_hf(df)
 
   enet_applied <- FALSE
-  w <- 0.0
+  wt <- 0.0
+  ws <- 0.0
   mh_m <- pb$mu_h
   ma_m <- pb$mu_a
+  mt_s <- pb$mu_tot
   r_val <- model$r_base
   ver <- "corners_v2_kalman_nb"
 
@@ -1293,28 +1450,49 @@ predict_corners_mirrored_enet <- function(model, newdata) {
     oa <- log(ba_eff)
 
     enet_res <- tryCatch({
-      list(
-        mh = as.numeric(stats::predict(model$glm_fit, newx = tm$Mh, newoffset = oh, s = model$best_lam, type = "response")),
-        ma = as.numeric(stats::predict(model$glm_fit, newx = tm$Ma, newoffset = oa, s = model$best_lam, type = "response"))
-      )
+      mh_pred <- as.numeric(stats::predict(model$glm_fit, newx = tm$Mh, newoffset = oh, s = model$best_lam, type = "response"))
+      ma_pred <- as.numeric(stats::predict(model$glm_fit, newx = tm$Ma, newoffset = oa, s = model$best_lam, type = "response"))
+      mt_pred <- pb$mu_tot
+      has_sym <- !is.null(model$sym_fit) && !is.null(model$sym_stats) &&
+        is.finite(model$best_ws) && model$best_ws > 0.0
+      if (has_sym) {
+        sm <- .corners_build_sym_tot_mat(df, tm, model$sym_stats)
+        mt_pred <- as.numeric(stats::predict(
+          model$sym_fit, newx = sm$X, newoffset = log(pmax(1.0, pb$mu_tot)),
+          s = model$best_sym_lam, type = "response"
+        ))
+      }
+      list(mh = mh_pred, ma = ma_pred, mt = mt_pred, has_sym = has_sym)
     }, error = function(e) {
       cli::cli_warn("Mirrored Elastic-Net corners head failed ({conditionMessage(e)}); falling back to corners_v2_kalman_nb.")
       NULL
     })
 
-    if (!is.null(enet_res) && all(is.finite(enet_res$mh)) && all(is.finite(enet_res$ma))) {
+    if (!is.null(enet_res) && all(is.finite(enet_res$mh)) &&
+        all(is.finite(enet_res$ma)) && all(is.finite(enet_res$mt))) {
       mh_m <- enet_res$mh
       ma_m <- enet_res$ma
-      w <- model$best_w
+      mt_s <- enet_res$mt
+      wt <- if (!is.null(model$best_wt) && is.finite(model$best_wt)) model$best_wt else model$best_w
+      ws <- if (isTRUE(enet_res$has_sym)) model$best_ws else 0.0
       r_val <- model$r_tot
       ver <- model$model_version
       enet_applied <- TRUE
     }
   }
 
-  mu_tot <- pmax(0.5, (1.0 - w) * pb$mu_tot + w * (mh_m + ma_m))
-  mu_h <- pmax(0.1, (1.0 - w) * pb$mu_h + w * mh_m)
-  mu_a <- pmax(0.1, (1.0 - w) * pb$mu_a + w * ma_m)
+  wb <- 1.0 - wt - ws
+  mu_tot <- pmax(0.5, wb * pb$mu_tot + wt * (mh_m + ma_m) + ws * mt_s)
+  mh_raw <- pmax(0.1, (1.0 - wt) * pb$mu_h + wt * mh_m)
+  ma_raw <- pmax(0.1, (1.0 - wt) * pb$mu_a + wt * ma_m)
+  if (ws > 0.0) {
+    sc <- mu_tot / pmax(0.5, mh_raw + ma_raw)
+    mu_h <- pmax(0.1, mh_raw * sc)
+    mu_a <- pmax(0.1, ma_raw * sc)
+  } else {
+    mu_h <- mh_raw
+    mu_a <- ma_raw
+  }
   r_tot <- rep(as.numeric(r_val), n)
 
   p_le_8 <- stats::pnbinom(8L, size = r_tot, mu = mu_tot)
