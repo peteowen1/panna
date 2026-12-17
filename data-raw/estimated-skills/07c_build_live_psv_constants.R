@@ -281,12 +281,21 @@ ms[, role8 := .player_role8(ms, is_gk = ms$.is_gk_full)]
 .role_calib_na <- 0L
 
 score_one <- function(d, center, position_means, reliability = .psv_reliability) {
+  # Disable z_cap (commit 48e8e038e added default z_cap = 6):
+  # K = raw(x) - exactPSV(x) relies on exact linearity so x cancels within every
+  # (league, role, role8). Clipping after .position_normalize_skills() clips
+  # (x - B_role)/sd on `ex` vs uncentered x/sd on `rw`, breaking cancellation
+  # (notably GK volume stats whose uncentered x/sd routinely exceeds 6, pushing
+  # within-group SD to ~0.10 > 1e-6). The blog's live dotProduct() is also
+  # linear (unclipped), so z_cap = Inf matches both the live scorer and the
+  # algebraic definition of K.
   scored <- compute_player_psv(d, min_adjust = FALSE, center = center,
                      scale_to_minutes = FALSE, exclude_efficiency = FALSE,
                      target = "blend", position_means = position_means,
                      reliability = reliability,
                      center_weights = .psv_center_weights,
-                     is_gk = d$.is_gk_full)
+                     is_gk = d$.is_gk_full,
+                     z_cap = Inf)
   # panna#211: PSV position calibration MUST be threaded into BOTH ex and rw
   # identically, exactly like the reliability lambda above (line ~121) --
   # `d$role` is the SAME per-player-game classification on both sides, so a

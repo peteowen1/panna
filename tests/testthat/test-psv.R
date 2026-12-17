@@ -910,3 +910,36 @@ test_that("fit_spmr min_prior_minutes shrinks low-minute cameos below full-time 
   expect_gt(res_shrunk[player_id == "star", spmr], res_shrunk[player_id == "cameo", spmr])
   expect_lt(res_shrunk[player_id == "cameo", spmr], 0.15)
 })
+
+test_that("z_cap = Inf preserves exact K = raw - exactPSV constancy (07c invariant)", {
+  # Mirrors the Weekly PSR Snapshot 07c failure: uncentered high-mean stats
+  # (e.g. GK volume) exceed 6*sd on the raw side while (x - B_role)/sd stays
+  # inside [-6, 6] on the position-normalized exact side.
+  dt_raw <- data.frame(
+    player_id = c("gk1", "gk2", "gk3"),
+    player_name = c("GK1", "GK2", "GK3"),
+    match_id = c("m1", "m2", "m3"),
+    touches_p90 = c(30.0, 45.0, 60.0),
+    saves_p90 = c(2.0, 3.0, 5.0),
+    minutes_played = c(90, 90, 90),
+    stringsAsFactors = FALSE
+  )
+  dt_norm <- dt_raw
+  dt_norm$touches_p90 <- dt_norm$touches_p90 - 45.0
+  dt_norm$saves_p90   <- dt_norm$saves_p90 - 3.0
+  coef_df <- data.frame(
+    stat_name = c("touches_p90", "saves_p90"),
+    beta = c(0.05, 0.10),
+    sd = c(5.0, 1.5),
+    stringsAsFactors = FALSE
+  )
+  # With z_cap = 6, raw touches_p90/5 = (6, 9, 12) clips at 6 while norm does not
+  ex6 <- calculate_psv(dt_norm, coef_df, min_adjust = FALSE, center = TRUE, z_cap = 6)
+  rw6 <- calculate_psv(dt_raw,  coef_df, min_adjust = FALSE, center = FALSE, z_cap = 6)
+  expect_gt(stats::sd(rw6$psv - ex6$psv), 1e-3)
+
+  # With z_cap = Inf (as 07c uses), K = raw - exact is algebraically constant
+  ex_inf <- calculate_psv(dt_norm, coef_df, min_adjust = FALSE, center = TRUE, z_cap = Inf)
+  rw_inf <- calculate_psv(dt_raw,  coef_df, min_adjust = FALSE, center = FALSE, z_cap = Inf)
+  expect_lt(stats::sd(rw_inf$psv - ex_inf$psv), 1e-12)
+})
