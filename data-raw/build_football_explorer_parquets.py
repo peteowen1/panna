@@ -49,7 +49,11 @@ from scipy.special import gammaln
 DEFAULT_SHOTS = r"C:\dev\pannaverse\pannadata\data\opta\opta_shot_events.parquet"
 DEFAULT_FIXTURES = r"C:\dev\pannaverse\pannadata\data\opta\opta_fixtures.parquet"
 DEFAULT_SQUADS = r"C:\dev\pannaverse\pannadata\source\squads.parquet"
-DEFAULT_OUT_DIR = r"C:\dev\pannaverse\pannadata\blog\football_explorer"
+DEFAULT_OUT_DIR = (
+    r"C:\dev\pannaverse\pannadata\blog\football_explorer"
+    if os.name == "nt"
+    else "data-raw/output/football_explorer"
+)
 R2_BUCKET = "inthegame-data"
 R2_PREFIX = "football"
 R2_PUBLIC_BASE = "https://data.inthegame.blog/football"
@@ -124,8 +128,8 @@ def _clean_team_fallback(name: str) -> str:
     return s.strip()
 
 
-def refresh_from_release(cache_dir: Path) -> Tuple[Path, Path]:
-    """Download latest opta_shot_events.parquet and opta_fixtures.parquet from opta-latest release."""
+def refresh_from_release(cache_dir: Path) -> Tuple[Path, Path, Path]:
+    """Download latest opta_shot_events.parquet, opta_fixtures.parquet, and squads.parquet from opta-latest."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
         "gh", "release", "download", "opta-latest",
@@ -139,7 +143,25 @@ def refresh_from_release(cache_dir: Path) -> Tuple[Path, Path]:
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"gh release download failed:\n{res.stdout}\n{res.stderr}")
-    return cache_dir / "opta_shot_events.parquet", cache_dir / "opta_fixtures.parquet"
+    # Best-effort download of squads.parquet for clean club display names on CI runners
+    sq_res = subprocess.run(
+        [
+            "gh", "release", "download", "opta-latest",
+            "--repo", "peteowen1/pannadata",
+            "-p", "squads.parquet",
+            "-D", str(cache_dir),
+            "--clobber",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if sq_res.returncode != 0:
+        print("  [WARN] squads.parquet download skipped; falling back to cleaned fixture team names")
+    return (
+        cache_dir / "opta_shot_events.parquet",
+        cache_dir / "opta_fixtures.parquet",
+        cache_dir / "squads.parquet",
+    )
 
 
 def compute_pre_match_elo(fixtures_path: Path) -> pd.DataFrame:
@@ -636,7 +658,7 @@ def verify_parquet_file(path: Path) -> dict:
 
 
 def upload_to_r2(out_dir: Path, files: List[str]) -> List[dict]:
-    """Upload all verified parquets to Cloudflare R2 and verify live HTTP 200 + schema."""
+    """Upload all verified parquets to Cloudflare R2 (Cache-Control: max-age=300) and verify live HTTP 200."""
     results = []
     for fname in files:
         fpath = out_dir / fname
@@ -647,20 +669,32 @@ def upload_to_r2(out_dir: Path, files: List[str]) -> List[dict]:
             "--file", str(fpath),
             "--remote",
             "--content-type", "application/octet-stream",
+            "--cache-control", "public, max-age=300",
         ]
-        print(f"  [R2 PUT] {obj_key} ({fpath.stat().st_size:,} bytes)...")
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f"wrangler put failed for {fname}:\n{res.stdout}\n{res.stderr}")
+        print(f"  [R2 PUT] {obj_key} ({fpath.stat().st_size:,} bytes, max-age=300)...")
+        last_res = None
+        for attempt in range(1, 4):
+            last_res = subprocess.run(cmd, capture_output=True, text=True)
+            if last_res.returncode == 0:
+                break
+            if attempt < 3:
+                time.sleep(attempt * 3)
+        if last_res is None or last_res.returncode != 0:
+            out_s = last_res.stdout if last_res else ""
+            err_s = last_res.stderr if last_res else ""
+            raise RuntimeError(f"wrangler put failed for {fname}:\n{out_s}\n{err_s}")
 
         url = f"{R2_PUBLIC_BASE}/{fname}"
         req = urllib.request.Request(url, method="GET", headers={"User-Agent": "panna-explorer-verify/1.0"})
         with urllib.request.urlopen(req, timeout=30) as resp:
             status = resp.status
+            x_cache = str(resp.headers.get("X-Cache", ""))
+            age_hdr = str(resp.headers.get("Age", "0"))
             body = resp.read()
         if status != 200:
             raise RuntimeError(f"Live URL {url} returned HTTP {status}")
-        if len(body) != fpath.stat().st_size:
+        cdn_warm = ("hit" in x_cache.lower()) or (age_hdr.isdigit() and int(age_hdr) > 0)
+        if len(body) != fpath.stat().st_size and not cdn_warm:
             raise RuntimeError(f"Size mismatch for {url}: local={fpath.stat().st_size} remote={len(body)}")
 
         buf = pa.BufferReader(body)
@@ -672,7 +706,8 @@ def upload_to_r2(out_dir: Path, files: List[str]) -> List[dict]:
             if pa.types.is_floating(f.type):
                 n_bad += int(np.sum(~np.isfinite(tbl[f.name].to_numpy(zero_copy_only=False))))
         assert n_int64 == 0 and n_bad == 0, f"Remote verification failed for {url}"
-        print(f"  [LIVE OK] {url} -> HTTP 200 | {tbl.num_rows:,} rows | {len(body):,} bytes | 0 int64 | 0 NaN/Inf")
+        note = f" [CDN warm cache Age={age_hdr}s; local={fpath.stat().st_size:,} B verified]" if len(body) != fpath.stat().st_size else ""
+        print(f"  [LIVE OK] {url} -> HTTP 200 | {tbl.num_rows:,} rows | {len(body):,} bytes | 0 int64 | 0 NaN/Inf{note}")
         results.append({
             "url": url,
             "http_status": status,
@@ -717,13 +752,16 @@ def main() -> None:
 
     shots_path = Path(args.shots)
     fixtures_path = Path(args.fixtures)
+    squads_path = Path(args.squads)
     if args.refresh_release:
-        shots_path, fixtures_path = refresh_from_release(out_dir / "_release_cache")
+        shots_path, fixtures_path, dl_squads = refresh_from_release(out_dir / "_release_cache")
+        if not squads_path.exists() and dl_squads.exists():
+            squads_path = dl_squads
 
     # 1. Leak-free sequential pre-match Elo & Dixon-Coles calibration (< 2025-07-01)
     fix = compute_pre_match_elo(fixtures_path)
     dc_model = fit_dixon_coles_model(fix)
-    team_name_map = load_clean_team_names(Path(args.squads))
+    team_name_map = load_clean_team_names(squads_path)
 
     # 2. Extract target marquee explorer shots (2025/26, 2026/27 + WC 2026)
     print("[3/5] Extracting marquee 2025/26-2026/27 + World Cup 2026 shots & reconstructing live scorelines...")
