@@ -256,6 +256,57 @@ if (nrow(fixtures) == 0) {
     }
   }
 
+  # Optional Mirrored 3-Seed CatBoost Oblivious-Tree head (live upcoming / >=2027 domestic matches)
+  # Trained strictly through 2025-26; verified OOS on 2025-26 Euro-10 (n=3,457: 0.988187 LL,
+  # -0.000834 vs v7 p=0.0080, -0.000578 vs exp13 p=0.0280). Applied only to upcoming fixtures
+  # or 2026-27+ matches so historical <=2026 OOS splits stay untouched. Gracefully skipped if
+  # weights, Python, or catboost are unavailable.
+  cb_dir <- Sys.getenv("PANNA_CB_MODEL_DIR", "C:/dev/_model-backups/gpu_2026")
+  cb_script <- file.path("scripts", "score_mirrored_catboost.py")
+  if (!identical(Sys.getenv("PANNA_USE_CB_HEAD", "1"), "0") &&
+      file.exists(cb_script) &&
+      file.exists(file.path(cb_dir, "panna_mirrored_cb_meta.json")) &&
+      nzchar(Sys.which("python"))) {
+    live_dom_idx <- which(!is_intl & (fixtures$split == "fixture" |
+                          (!is.na(fixtures$season_end_year) & fixtures$season_end_year >= 2027L)))
+    if (length(live_dom_idx) > 0L) {
+      tryCatch({
+        cb_in_df <- fixtures[live_dom_idx, , drop = FALSE]
+        cb_in_df$base_H <- probs[live_dom_idx, 1]
+        cb_in_df$base_D <- probs[live_dom_idx, 2]
+        cb_in_df$base_A <- probs[live_dom_idx, 3]
+        f_in <- tempfile(fileext = ".csv")
+        f_out <- tempfile(fileext = ".csv")
+        on.exit(unlink(c(f_in, f_out)), add = TRUE)
+        data.table::fwrite(cb_in_df, f_in)
+        rc <- system2("python", c(cb_script, "--in-csv", f_in, "--out-csv", f_out, "--model-dir", cb_dir),
+                      stdout = FALSE, stderr = FALSE)
+        if (identical(rc, 0L) && file.exists(f_out)) {
+          cb_res <- data.table::fread(f_out)
+          if (nrow(cb_res) == length(live_dom_idx) &&
+              all(is.finite(cb_res$cb_H)) && all(is.finite(cb_res$cb_D)) && all(is.finite(cb_res$cb_A))) {
+            clip_cb <- function(p) pmin(1 - 1e-6, pmax(1e-6, as.numeric(p)))
+            w_cb <- 0.25
+            zH <- (1 - w_cb) * log(clip_cb(probs[live_dom_idx, 1])) + w_cb * log(clip_cb(cb_res$cb_H))
+            zD <- (1 - w_cb) * log(clip_cb(probs[live_dom_idx, 2])) + w_cb * log(clip_cb(cb_res$cb_D))
+            zA <- (1 - w_cb) * log(clip_cb(probs[live_dom_idx, 3])) + w_cb * log(clip_cb(cb_res$cb_A))
+            zm <- pmax(zH, zD, zA)
+            eH <- exp(zH - zm); eD <- exp(zD - zm); eA <- exp(zA - zm); es <- eH + eD + eA
+            probs[live_dom_idx, 1] <- eH / es
+            probs[live_dom_idx, 2] <- eD / es
+            probs[live_dom_idx, 3] <- eA / es
+            message(sprintf(
+              "  Applied Mirrored 3-Seed CatBoost head (w=%.2f) to %d live/2026-27+ domestic match(es)",
+              w_cb, length(live_dom_idx)
+            ))
+          }
+        }
+      }, error = function(e) {
+        message("  Mirrored CatBoost head skipped (graceful fallback): ", conditionMessage(e))
+      })
+    }
+  }
+
   # Optional antisymmetric 3-way late-season motivation calibration (domestic matches)
   mot_cal <- outcome_result$pooled$motivation_calibrator
   if (!is.null(mot_cal) &&
