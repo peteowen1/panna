@@ -11,7 +11,9 @@ load_xgot_model(path = NULL, name = "xgot_model")
 the local pannadata models dir (mirrors load_xg_model()).}
 
 \item{name}{Release asset to load when \code{path} is NULL:
-\code{"xgot_model"} (default) or \code{"xgot_model_v3"} (pre-shot context;
+\code{"xgot_model"} (default), \code{"xgot_model_v3"} (pre-shot context),
+or \code{"xgot_model_v4_nobc"} (leak-free xGOT without hindsight-biased
+\code{is_big_chance}/\code{q89}, plus derived assist and post-shot geometry;
 pass \code{season}, \code{events} and \code{foot_history} to
 \code{add_xgot_to_spadl()}). Never falls back to a differently named model.}
 }

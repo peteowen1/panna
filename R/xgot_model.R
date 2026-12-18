@@ -84,6 +84,19 @@ XGOT_ON_TARGET_TYPE_IDS <- c(15L, 16L)
   )
 }
 
+# Pure-derived post-shot xGOT geometry features added in xgot_model_v4_nobc
+# (derived strictly from y, distance_to_goal, gm_y, gm_z — zero extra inputs).
+.XGOT_DERIVED_FEATURES <- c("gm_y_abs", "shot_across_goal", "gm_z_per_dist")
+
+.add_xgot_derived_features <- function(feats) {
+  feats$gm_y_abs <- abs(feats$gm_y - GOAL_POST_Y_MID)
+  feats$shot_across_goal <- as.integer(
+    (feats$y - GOAL_POST_Y_MID) * (feats$gm_y - GOAL_POST_Y_MID) < 0
+  )
+  feats$gm_z_per_dist <- feats$gm_z / pmax(feats$distance_to_goal, 1)
+  feats
+}
+
 
 #' Prepare on-target shots for xGOT modeling
 #'
@@ -487,6 +500,9 @@ add_xgot_to_spadl <- function(spadl_actions, xgot_model, goalmouth_lookup,
     plc <- .create_placement_features(joined$goalmouth_y[predable], joined$goalmouth_z[predable])
     feats <- cbind(base, plc)
     fc <- xgot_model$panna_metadata$feature_cols
+    if (any(.XGOT_DERIVED_FEATURES %in% fc)) {
+      feats <- .add_xgot_derived_features(feats)
+    }
     if ("season_num" %in% fc) {
       yr <- if (is.null(season)) NA_integer_ else suppressWarnings(as.integer(extract_season_end_year(season)))
       if (length(yr) != 1L || is.na(yr)) {
@@ -552,7 +568,9 @@ add_xgot_to_spadl <- function(spadl_actions, xgot_model, goalmouth_lookup,
 #' @param path Optional path to a model RDS. If NULL, tries pannamodels then
 #'   the local pannadata models dir (mirrors load_xg_model()).
 #' @param name Release asset to load when \code{path} is NULL:
-#'   \code{"xgot_model"} (default) or \code{"xgot_model_v3"} (pre-shot context;
+#'   \code{"xgot_model"} (default), \code{"xgot_model_v3"} (pre-shot context),
+#'   or \code{"xgot_model_v4_nobc"} (leak-free xGOT without hindsight-biased
+#'   \code{is_big_chance}/\code{q89}, plus derived assist and post-shot geometry;
 #'   pass \code{season}, \code{events} and \code{foot_history} to
 #'   \code{add_xgot_to_spadl()}). Never falls back to a differently named model.
 #' @return Fitted xGOT model, or NULL if unavailable.
