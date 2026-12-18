@@ -793,10 +793,12 @@ add_xg_to_spadl <- function(spadl_actions, xg_model, season = NULL,
 #'
 #' @param path Path to model RDS file. If NULL, attempts to download from releases.
 #' @param name Release asset to load when \code{path} is NULL: \code{"xg_model"}
-#'   (the default model every caller has always read) or \code{"xg_model_v5"}
-#'   (pre-shot context; its callers must pass \code{events} and
-#'   \code{foot_history} to \code{add_xg_to_spadl()}). A named model never
-#'   falls back to a differently named one.
+#'   (the default model every caller has always read), \code{"xg_model_v5"}
+#'   (pre-shot context with Opta \code{is_big_chance}), or \code{"xg_model_v6_nobc"}
+#'   (strictly leak-free pre-shot context + assist/cutback/tempo geometry, dropping
+#'   hindsight-biased \code{is_big_chance} and \code{q89}; callers must pass
+#'   \code{events} and \code{foot_history} to \code{add_xg_to_spadl()}). A named
+#'   model never falls back to a differently named one.
 #'
 #' @return Fitted xG model
 #' @family epv

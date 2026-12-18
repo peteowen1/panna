@@ -171,3 +171,24 @@ test_that("R047: a foot history that does not cover the shots is loud, a healthy
   expect_error(panna:::.add_shot_context_features(feats, shots, "foot_share", foot_history = fh_none),
                "only 0%")
 })
+
+test_that(".shot_context computes v6 leak-free derived assist/cutback/tempo geometry features", {
+  ev <- ev_fixture()
+  # Turn shot 13's assist (event 12) into a byline cutback from (95, 20) -> shot at (90, 50)
+  ev$x[ev$event_id == 12] <- 95
+  ev$y[ev$event_id == 12] <- 20
+  cx <- panna:::.shot_context(ev)
+  data.table::setkey(cx, event_id)
+  s13 <- cx["13"]
+  s17 <- cx["17"]
+  expect_equal(s13$assist_dx, -5)
+  expect_equal(s13$assist_abs_dy, 30)
+  expect_equal(s13$is_cutback_geom, 1L)
+  expect_gt(s13$assist_angle_change, 0.5)
+  expect_equal(s13$poss_tempo, 2 / 80)
+  # Shot 17 has no assist: assist geometry stays NA, cutback is 0
+  expect_true(is.na(s17$assist_dx))
+  expect_true(is.na(s17$assist_abs_dy))
+  expect_equal(s17$is_cutback_geom, 0L)
+  expect_true(panna:::.needs_shot_context(list(panna_metadata = list(feature_cols = c("x", "is_cutback_geom")))))
+})

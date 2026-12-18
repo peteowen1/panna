@@ -106,8 +106,26 @@
   shots[is.na(goals_for), `:=`(goals_for = 0L, goals_against = 0L)]
   shots[, score_diff := goals_for - goals_against]
 
+  # Derived pure-coordinate assist/cutback/tempo geometry (xG v6 leak-free, zero extra tags)
+  has_a <- shots$has_assist %in% TRUE & !is.na(shots$a_x) & !is.na(shots$a_y)
+  shots[, `:=`(
+    assist_dx           = data.table::fifelse(has_a, x - a_x, NA_real_),
+    assist_abs_dy       = data.table::fifelse(has_a, abs(y - a_y), NA_real_),
+    assist_dist_to_goal = data.table::fifelse(has_a, sqrt(((100 - a_x) * 1.05)^2 + ((50 - a_y) * 0.68)^2), NA_real_),
+    assist_angle_change = data.table::fifelse(
+      has_a,
+      abs(atan2((50 - y) * 0.68, pmax(100 - x, 0.1) * 1.05) -
+          atan2((50 - a_y) * 0.68, pmax(100 - a_x, 0.1) * 1.05)),
+      NA_real_
+    ),
+    is_cutback_geom     = as.integer(has_a & a_x > 88 & x < a_x & abs(y - a_y) >= 8),
+    poss_tempo          = data.table::fifelse(!is.na(poss_secs) & !is.na(poss_passes), poss_passes / pmax(poss_secs, 1), NA_real_)
+  )]
+
   keep <- c("match_id", "event_id", paste0("q", .SHOT_CONTEXT_TAGS), "has_assist", a_vals,
-            "poss_secs", "poss_passes", "rebound", "goals_for", "goals_against", "score_diff", "minute")
+            "poss_secs", "poss_passes", "rebound", "goals_for", "goals_against", "score_diff", "minute",
+            "assist_dx", "assist_abs_dy", "assist_dist_to_goal", "assist_angle_change",
+            "is_cutback_geom", "poss_tempo")
   shots[, ..keep]
 }
 
@@ -146,10 +164,12 @@ SHOT_FOOT_MIN <- 10L
 }
 
 # Every model input this file can supply. A model whose feature_cols include any
-# of them needs the context at scoring time (xG v5, xGOT v3).
+# of them needs the context at scoring time (xG v5, xG v6_nobc, xGOT v3).
 .SHOT_CONTEXT_FEATURES <- c(paste0("q", .SHOT_CONTEXT_TAGS), "rebound", "has_assist",
                             paste0("a", .SHOT_ASSIST_TAGS), "a_len", "a_x", "a_y",
-                            "poss_secs", "poss_passes", "score_diff", "minute", "foot_share")
+                            "poss_secs", "poss_passes", "score_diff", "minute", "foot_share",
+                            "assist_dx", "assist_abs_dy", "assist_dist_to_goal",
+                            "assist_angle_change", "is_cutback_geom", "poss_tempo")
 
 #' Add the pre-shot context a model needs to its shot features
 #'
