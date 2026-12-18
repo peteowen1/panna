@@ -10,10 +10,12 @@ load_xg_model(path = NULL, name = "xg_model")
 \item{path}{Path to model RDS file. If NULL, attempts to download from releases.}
 
 \item{name}{Release asset to load when \code{path} is NULL: \code{"xg_model"}
-(the default model every caller has always read) or \code{"xg_model_v5"}
-(pre-shot context; its callers must pass \code{events} and
-\code{foot_history} to \code{add_xg_to_spadl()}). A named model never
-falls back to a differently named one.}
+(the default model every caller has always read), \code{"xg_model_v5"}
+(pre-shot context), or \code{"xg_model_v6_nobc"} (leak-free xG without
+hindsight-biased \code{is_big_chance}/\code{q89}, plus 6 derived
+assist/cutback/tempo geometry features). Callers of v5/v6 must pass
+\code{events} and \code{foot_history} to \code{add_xg_to_spadl()}. A named
+model never falls back to a differently named one.}
 }
 \value{
 Fitted xG model

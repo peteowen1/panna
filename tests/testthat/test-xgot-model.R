@@ -245,3 +245,38 @@ test_that("add_xgot_to_spadl falls back positionally for NA is_own_goal rows", {
   expect_equal(r$xgot[2], 0.5)     # NA marker, normal goal -> scored
   expect_equal(r$xgot[3], 0.5)     # populated FALSE -> scored
 })
+
+test_that(".add_xgot_derived_features builds v4 geometry and add_xgot_to_spadl wires them", {
+  df <- data.frame(
+    y = c(30, 70, 50, 40),
+    distance_to_goal = c(10, 20, 0.5, 12),
+    gm_y = c(53, 52, 47, NA),
+    gm_z = c(20, 10, 5, NA)
+  )
+  out <- .add_xgot_derived_features(df)
+  expect_equal(out$gm_y_abs, c(3, 2, 3, NA))
+  expect_equal(out$shot_across_goal, c(1L, 0L, 0L, NA_integer_))
+  expect_equal(out$gm_z_per_dist, c(2.0, 0.5, 5.0, NA))
+
+  seen_cols <- NULL
+  testthat::local_mocked_bindings(
+    predict_xgot = function(xgot_model, shot_features) {
+      seen_cols <<- names(shot_features)
+      rep(0.42, nrow(shot_features))
+    }
+  )
+  spadl <- data.frame(
+    match_id = "m", original_event_id = 1L, action_type = "shot",
+    start_x = 88, start_y = 35, bodypart = "foot_right",
+    is_own_goal = FALSE, stringsAsFactors = FALSE
+  )
+  lookup <- data.frame(
+    match_id = "m", event_id = 1L, type_id = 16L,
+    goalmouth_y = 53.5, goalmouth_z = 14, is_blocked = FALSE,
+    situation = "OpenPlay", body_part = "RightFoot", stringsAsFactors = FALSE
+  )
+  fake_v4 <- list(panna_metadata = list(feature_cols = c("gm_y", "gm_y_abs", "shot_across_goal", "gm_z_per_dist")))
+  r <- suppressMessages(add_xgot_to_spadl(spadl, fake_v4, lookup))
+  expect_equal(r$xgot[1], 0.42)
+  expect_true(all(c("gm_y_abs", "shot_across_goal", "gm_z_per_dist") %in% seen_cols))
+})
