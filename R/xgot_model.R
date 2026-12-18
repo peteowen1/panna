@@ -569,9 +569,12 @@ add_xgot_to_spadl <- function(spadl_actions, xgot_model, goalmouth_lookup,
 #'   the local pannadata models dir (mirrors load_xg_model()).
 #' @param name Release asset to load when \code{path} is NULL:
 #'   \code{"xgot_model"} (default), \code{"xgot_model_v3"} (pre-shot context),
-#'   or \code{"xgot_model_v4_nobc"} (leak-free xGOT without hindsight-biased
-#'   \code{is_big_chance}/\code{q89}, plus derived assist and post-shot geometry;
-#'   pass \code{season}, \code{events} and \code{foot_history} to
+#'   \code{"xgot_model_v4_nobc"} (leak-free xGOT without hindsight-biased
+#'   \code{is_big_chance}/\code{q89}, plus derived assist and post-shot geometry),
+#'   or \code{"xgot_model_v5_nobc"} (leak-free v4 + EB weak-foot
+#'   \code{foot_share_eb}, \code{q328} first-touch, 14 strictly pre-shot
+#'   \code{dt >= 1s} rebound/regain/take-on features, and monotone physics
+#'   constraints; pass \code{season}, \code{events} and \code{foot_history} to
 #'   \code{add_xgot_to_spadl()}). Never falls back to a differently named model.
 #' @return Fitted xGOT model, or NULL if unavailable.
 #' @family epv
