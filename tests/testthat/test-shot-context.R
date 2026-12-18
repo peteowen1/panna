@@ -192,3 +192,45 @@ test_that(".shot_context computes v6 leak-free derived assist/cutback/tempo geom
   expect_equal(s17$is_cutback_geom, 0L)
   expect_true(panna:::.needs_shot_context(list(panna_metadata = list(feature_cols = c("x", "is_cutback_geom")))))
 })
+
+test_that(".shot_context & .foot_share_eb build v7 leak-free dt>=1s event-stream features", {
+  # Synthetic sequence: opponent loses ball at (20, 40) -> rotated opp_last_x = 80, opp_last_y = 60
+  # Shooter P1 completes take-on at t=62, shoots saved (not blocked) at t=64, rebounds first-touch (q328) at t=66
+  # Plus a same-second Save (type_id=10) at t=66 that MUST be ignored (dt == 0s causality rule!)
+  ev <- data.frame(
+    match_id = "m1",
+    event_id = as.character(1:5),
+    type_id  = c(1L, 3L, 15L, 10L, 16L),
+    team_id  = c("B", "A", "A", "B", "A"),
+    player_id = c("O1", "P1", "P2", "GK", "P1"),
+    period_id = 1L,
+    minute = c(1L, 1L, 1L, 1L, 1L),
+    second = c(0L, 2L, 4L, 6L, 6L),
+    outcome = c(1L, 1L, 1L, 1L, 1L),
+    x = c(20, 82, 88, 95, 92),
+    y = c(40, 48, 50, 50, 52),
+    qualifier_json = c("{}", "{}", "{}", "{}", '{"328":""}'),
+    stringsAsFactors = FALSE
+  )
+  cx <- panna:::.shot_context(ev)
+  data.table::setkey(cx, event_id)
+  s5 <- cx["5"]
+  expect_equal(s5$q328, 1L)
+  expect_equal(s5$opp_last_x, 80)
+  expect_equal(s5$opp_last_y, 60)
+  expect_equal(s5$high_press_regain, 1L)
+  expect_equal(s5$poss_prog_x, 12)
+  expect_equal(s5$poss_speed_x, 12 / 6)
+  expect_equal(s5$prev_shot_was_saved, 1L)
+  expect_equal(s5$prev_shot_was_blocked, 0L)
+  expect_equal(s5$prev_shot_same_team, 1L)
+  expect_equal(s5$prev_ev_was_takeon, 1L)
+  expect_equal(s5$n_takeons_poss, 1L)
+
+  # EB foot_share shrinks smoothly with zero MIN_FOOT=10 cliff (headers stay NA)
+  eb <- panna:::.foot_share_eb(c(0, 0, 1), c(1, 0, 0), c(0, 10, NA), c(0, 10, NA))
+  expect_equal(eb[1], 7.98 / 12.0, tolerance = 1e-6)
+  expect_equal(eb[2], 1 - (10 + 7.98) / (10 + 12.0), tolerance = 1e-6)
+  expect_true(is.na(eb[3]))
+  expect_true(panna:::.needs_shot_context(list(panna_metadata = list(feature_cols = c("x", "foot_share_eb")))))
+})

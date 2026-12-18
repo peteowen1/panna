@@ -11,11 +11,13 @@ load_xg_model(path = NULL, name = "xg_model")
 
 \item{name}{Release asset to load when \code{path} is NULL: \code{"xg_model"}
 (the default model every caller has always read), \code{"xg_model_v5"}
-(pre-shot context), or \code{"xg_model_v6_nobc"} (leak-free xG without
-hindsight-biased \code{is_big_chance}/\code{q89}, plus 6 derived
-assist/cutback/tempo geometry features). Callers of v5/v6 must pass
-\code{events} and \code{foot_history} to \code{add_xg_to_spadl()}. A named
-model never falls back to a differently named one.}
+(pre-shot context with Opta \code{is_big_chance}), \code{"xg_model_v6_nobc"}
+(leak-free pre-shot context + assist/cutback/tempo geometry), or
+\code{"xg_model_v7_nobc"} (leak-free v6 + EB weak-foot \code{foot_share_eb},
+\code{q328} first-touch, and 14 strictly pre-shot \code{dt >= 1s} rebound,
+regain, and take-on geometry features; callers must pass \code{events} and
+\code{foot_history} to \code{add_xg_to_spadl()}). A named model never falls
+back to a differently named one.}
 }
 \value{
 Fitted xG model
