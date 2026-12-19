@@ -167,6 +167,25 @@ jobs:
           needs: |
             devtools
 
+      - name: Setup Python + PossSeqEncoder ONNX runtime
+        if: ${{ env.EXPORT_XMETRICS == 'true' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install ONNX runtime & fetch PossSeqEncoder bundles
+        if: ${{ env.EXPORT_XMETRICS == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_PAT || github.token }}
+        run: |
+          python -m pip install --quiet onnxruntime pyarrow pandas numpy
+          mkdir -p "${{ runner.temp }}/poss_seq"
+          for f in poss_seq_xg.onnx poss_seq_xg_meta.json poss_seq_xgot.onnx poss_seq_xgot_meta.json; do
+            gh release download epv --repo peteowen1/pannamodels --pattern "$f" --dir "${{ runner.temp }}/poss_seq" --clobber \
+              || echo "::warning::Could not pre-download $f; xMetrics will fall back to base v7_nobc / v5_nobc"
+          done
+          ls -lh "${{ runner.temp }}/poss_seq"
+
       - name: Fetch versebus.sh (pannadata data-bus helpers)
         # Shared upload->verify->manifest-last trio (ECOSYSTEM-FIX-PLAN §1.4
         # bash mirror) used by every models/epv release publish below. Fetched
@@ -299,6 +318,8 @@ jobs:
           PANNADATA_DIR: ${{ runner.temp }}/pannadata
           # R055: abort rather than publish xMetrics without the xDuel features
           PANNA_DUEL_REQUIRED: '1'
+          PANNA_USE_POSS_SEQ: 'true'
+          PANNA_POSS_SEQ_DIR: ${{ runner.temp }}/poss_seq
         run: |
           Rscript -e "
             pannadata_path <- Sys.getenv('PANNADATA_DIR', '../pannadata/data')

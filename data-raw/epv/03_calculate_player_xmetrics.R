@@ -32,6 +32,9 @@ if (!exists("LEAGUES")) {
 # Plain exists() matches 04/04b so driver scripts can run targeted season refreshes.
 if (!exists("START_SEASON")) START_SEASON <- "2013-2014"
 if (!exists("WRITE_SCORED_SHOTS")) WRITE_SCORED_SHOTS <- TRUE
+if (!exists("USE_POSS_SEQ")) {
+  USE_POSS_SEQ <- identical(tolower(Sys.getenv("PANNA_USE_POSS_SEQ", "true")), "true")
+}
 
 # PENALTY_XG is exported from panna::constants.R (loaded via devtools::load_all())
 
@@ -80,6 +83,20 @@ cli_h2("Step 1: Load Trained Models")
 xg_model    <- if (exists("xg_model_override")) xg_model_override else .load_pinned_epv_asset("xg_model_v7_nobc", .XG_V7_MD5, load_xg_model)
 xpass_model <- load_xpass_model()
 xgot_model  <- if (exists("xgot_model_override")) xgot_model_override else .load_pinned_epv_asset("xgot_model_v5_nobc", .XGOT_V5_MD5, load_xgot_model)
+# Optional 8-step PossSeqEncoder ONNX fusion (panna#598): resolve/cache once
+# before the league-season loop so GHA never re-fetches per season. Gracefully
+# NULL (no-op, falls back to base v7_nobc / v5_nobc) if ONNX or Python absent.
+poss_seq_xg_dir <- if (isTRUE(USE_POSS_SEQ)) .resolve_poss_seq_dir(task = "xg", download = TRUE) else NULL
+poss_seq_xgot_dir <- if (isTRUE(USE_POSS_SEQ) && !is.null(xgot_model)) .resolve_poss_seq_dir(task = "xgot", download = TRUE) else NULL
+if (isTRUE(USE_POSS_SEQ)) {
+  if (!is.null(poss_seq_xg_dir) && !is.null(.find_onnx_python())) {
+    cli_alert_success("PossSeqEncoder ONNX fusion ENABLED (xg={poss_seq_xg_dir})")
+  } else {
+    cli_alert_info("PossSeqEncoder ONNX fusion unavailable in this environment; using base v7_nobc / v5_nobc")
+    poss_seq_xg_dir <- NULL
+    poss_seq_xgot_dir <- NULL
+  }
+}
 # Context xG/xGOT models read pre-shot events + each shooter's earlier foot
 # shots across all leagues; loaded once and shared by both models, as in 10b.
 shot_foot_history <- if (.needs_shot_context(xg_model) || (!is.null(xgot_model) && .needs_shot_context(xgot_model))) {
@@ -222,6 +239,13 @@ for (league in names(league_seasons)) {
       spadl <- score_spadl_shots(spadl, events, xg_model, season = season,
                                  shot_lookup = xg_lookup,
                                  foot_history = shot_foot_history)
+      if (!is.null(poss_seq_xg_dir)) {
+        spadl <- add_poss_seq_fusion_to_spadl(
+          spadl, events, shot_lookup = xg_lookup, task = "xg",
+          model_dir = poss_seq_xg_dir, foot_history = shot_foot_history,
+          replace = TRUE
+        )
+      }
 
       # Publish this league-season's scored shots for RAPM step 1, keyed on the
       # events, shot lookup and xG model they were scored from.
@@ -241,10 +265,18 @@ for (league in names(league_seasons)) {
           # header as a foot shot, the same skew that cost xG +6.30%.
           lk_cols <- c(req_cols, intersect(c("situation", "is_blocked", "body_part"),
                                            names(shot_ev)))
+          xgot_lk <- as.data.frame(shot_ev)[, lk_cols]
           spadl <- add_xgot_to_spadl(spadl, xgot_model,
-                                     as.data.frame(shot_ev)[, lk_cols],
+                                     xgot_lk,
                                      season = season, events = events,
                                      foot_history = shot_foot_history)
+          if (!is.null(poss_seq_xgot_dir)) {
+            spadl <- add_poss_seq_fusion_to_spadl(
+              spadl, events, shot_lookup = xgot_lk, task = "xgot",
+              model_dir = poss_seq_xgot_dir, foot_history = shot_foot_history,
+              replace = TRUE
+            )
+          }
         } else if (!is.null(shot_ev)) {
           cli_alert_warning("  Skipping xGOT for {label}: shot_events lack goalmouth coords (run backfill + re-upload)")
         }
