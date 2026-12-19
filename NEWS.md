@@ -1,3 +1,17 @@
+# panna 0.3.139
+
+- Game logs (10b): events filed under a second, events-only player id are now mapped to the player's
+  lineup id (issue #541). For some players the event feed carries an id that no lineup row has, in a
+  handful of matches, so their lineup minutes and their actions never met and the player-match had no
+  row (Hamad Al Yami, SAU 2020-21). `build_event_lineup_id_map()` pairs, in full-feed matches, a lineup
+  player with minutes and no events with an events-only id on the same team (exactly one of each, or
+  an exact name match), and keeps a pair only when it repeats in 2+ matches of the league-season;
+  `apply_event_lineup_id_map()` rewrites `player_id` / `receiver_player_id` in the events and in the
+  cached SPADL, in those matches only. On the 30 Nov opta-latest files, lineup rows with 45+ minutes
+  and no events under their id: SAU 488 -> 187, ESP 161 -> 50, UEL 404 -> 316, EPL 108 -> 108. Every
+  row left is in a team-match whose events carry a blank player_id (a different cause, not mapped).
+  SAU 2020-21: 21 -> 0. Only 10b is wired; 10c and the RAPM pipeline still read the raw ids.
+
 # panna 0.3.138
 
 - Removed 12 exported functions with no caller in any repo under `C:\dev` (Pete approved, 2026-12-12): `fit_psv_opponent_adjustment()`, `apply_psv_opponent_adjustment()`, `simulate_season()`, `predict_minutes()`, `compute_league_offsets()`, `bt_match_prob()`, `batch_player_attribution()`, `predict_duel()`, `fetch_transfermarkt_csv()`, `inspect_skill()`, `data_location_report()`, `player_opta_chains()`, plus the unexported `fit_minutes_model()` and `calculate_table()`. They were dead weight: `build_league_network()` replaced `compute_league_offsets()` and the rest were never wired into a pipeline. `.assert_team_strength_sign_convention()` moved from `R/psv_opponent.R` to `R/constants.R` unchanged.
