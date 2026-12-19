@@ -8,8 +8,9 @@
 #   wp_structural_model_path  the WPA ledger's structural WP (panna#273). A failed download
 #                             leaves the path missing and 10b says the ledger is OFF.
 #   xg_model_override / xgot_model_override
-#                             shot pricing for game logs, net goals and equity: xG v5.2 /
-#                             xGOT v3.2 (panna#465, Pete 2026-11-13). Loaded by path and
+#                             shot pricing for game logs, net goals and equity: leak-free
+#                             xG v7_nobc / xGOT v5_nobc (2026-12-19, zero Opta is_big_chance /
+#                             q89 hindsight leakage; replaces v5.2 / v3.2). Loaded by path and
 #                             md5-checked, so a failed or wrong download stops the run instead
 #                             of pricing this week's shots with the old xG.
 
@@ -43,7 +44,7 @@ if (!identical(.wps_md5, "none") && !identical(substr(.wps_md5, 1, 8), .wps_md5_
        ". If the model was deliberately republished, update .wps_md5_pin.")
 }
 
-.sm_md5 <- c(xg_model_v5 = "a98df5d1", xgot_model_v3 = "4709ead1")  # MODELS.md rows 48-49
+.sm_md5 <- c(xg_model_v7_nobc = "25cba9f4", xgot_model_v5_nobc = "27080691")  # MODELS.md leak-free v7/v5
 .sm_paths <- character(0)
 for (.sm in names(.sm_md5)) {
   .sm_path <- file.path(tempdir(), paste0(.sm, ".rds"))
@@ -58,5 +59,5 @@ for (.sm in names(.sm_md5)) {
   }
   .sm_paths[[.sm]] <- .sm_path
 }
-xg_model_override   <- load_xg_model(.sm_paths[["xg_model_v5"]])
-xgot_model_override <- load_xgot_model(.sm_paths[["xgot_model_v3"]])
+xg_model_override   <- load_xg_model(.sm_paths[["xg_model_v7_nobc"]])
+xgot_model_override <- load_xgot_model(.sm_paths[["xgot_model_v5_nobc"]])

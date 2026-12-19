@@ -128,10 +128,14 @@ scored_shots_key <- function(events, xg_model, shot_lookup = NULL) {
 #' @param xg_model xG model.
 #' @param season Season label (some models are season-aware).
 #' @param shot_lookup Body part / situation lookup, or NULL.
+#' @param foot_history Weak-foot shot history from \code{.load_shot_foot_history()},
+#'   needed by context xG models (\code{xg_model_v5}, \code{xg_model_v6_nobc},
+#'   \code{xg_model_v7_nobc}); NULL for legacy models.
 #' @return \code{spadl} with integer \code{is_penalty} and numeric \code{xg}.
 #' @keywords internal
 #' @noRd
-score_spadl_shots <- function(spadl, events, xg_model, season, shot_lookup = NULL) {
+score_spadl_shots <- function(spadl, events, xg_model, season,
+                              shot_lookup = NULL, foot_history = NULL) {
   if ("is_penalty" %in% names(spadl)) {
     # %in% maps NA (and anything but 1/TRUE) to 0, so step 1's penalty sum and its
     # zero-penalty guard (panna#521) never see NA.
@@ -159,7 +163,8 @@ score_spadl_shots <- function(spadl, events, xg_model, season, shot_lookup = NUL
   }
 
   spadl <- add_xg_to_spadl(spadl, xg_model, season = season,
-                           shot_lookup = shot_lookup, events = events)
+                           shot_lookup = shot_lookup, events = events,
+                           foot_history = foot_history)
 
   pen_idx <- spadl$action_type == "shot" & spadl$is_penalty == 1L
   if (sum(pen_idx) > 0) {

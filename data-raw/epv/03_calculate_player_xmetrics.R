@@ -46,19 +46,15 @@ cli_h1("Calculate Player xG/xA/xPass Metrics")
 
 cli_h2("Step 1: Load Trained Models")
 
-xg_model <- load_xg_model()
-xpass_model <- load_xpass_model()
-# xGOT v3.2 (asset `xgot_model_v3`, MODELS.md row 49), the same model the shot table
-# (pannadata SHOT_MODELS=context) and 10b price shots with, so xgot_faced / gsaa /
-# goals_minus_xgot agree with the per-shot xgot (panna#523). The bare
-# load_xgot_model() returns the 24 Sep pack (`xgot_model`), which scored the same
-# shots differently (Hull 2-0, 23 Nov: 1.77 vs 1.91). Pinned by md5 like
-# ci_fetch_models.R: a republish to the epv release must be a deliberate change here.
-# A debug/test driver can set xgot_model_override first (config override pattern).
-.XGOT_V3_MD5 <- "4709ead1"
-.xgot_v3_url <- "https://github.com/peteowen1/pannamodels/releases/download/epv/xgot_model_v3.rds"
-.load_pinned_xgot_v3 <- function(md5 = .XGOT_V3_MD5, url = .xgot_v3_url) {
-  dest <- file.path(tempdir(), "xgot_model_v3.rds")
+# Leak-free xG v7_nobc (`xg_model_v7_nobc`, md5 25cba9f4) + xGOT v5_nobc
+# (`xgot_model_v5_nobc`, md5 27080691), matching ci_fetch_models.R and 10b/10c
+# so xmetrics, placement_added (xGOT - xG), gsaa, and per-shot game logs all
+# price shots identically without Opta is_big_chance / q89 hindsight leakage.
+# Both are md5-pinned against pannamodels@epv; a debug/test driver can set
+# xg_model_override / xgot_model_override first (config override pattern).
+.load_pinned_epv_asset <- function(asset, md5, loader) {
+  url <- sprintf("https://github.com/peteowen1/pannamodels/releases/download/epv/%s.rds", asset)
+  dest <- file.path(tempdir(), paste0(asset, ".rds"))
   ok <- FALSE
   for (i in 1:3) {
     ok <- tryCatch({
@@ -68,19 +64,27 @@ xpass_model <- load_xpass_model()
     if (ok) break
     Sys.sleep(10 * i)
   }
-  if (!ok) cli::cli_abort("xgot_model_v3.rds download failed from {url}")
+  if (!ok) cli::cli_abort("{asset}.rds download failed from {url}")
   got <- substr(unname(tools::md5sum(dest)), 1, 8)
   if (!identical(got, md5)) {
     cli::cli_abort(c(
-      "xgot_model_v3.rds md5 {got} but 03_calculate_player_xmetrics.R pins {md5}.",
-      "i" = "If xGOT was deliberately republished, update .XGOT_V3_MD5 and MODELS.md."))
+      "{asset}.rds md5 {got} but 03_calculate_player_xmetrics.R pins {md5}.",
+      "i" = "If {asset} was deliberately republished, update its pin here, ci_fetch_models.R, and MODELS.md."))
   }
-  load_xgot_model(dest)
+  loader(dest)
 }
-xgot_model <- if (exists("xgot_model_override")) xgot_model_override else .load_pinned_xgot_v3()
-# v3.x reads pre-shot context (events) and each shooter's earlier foot shots in every
-# league; loaded once, as in 10b.
-xgot_foot_history <- if (!is.null(xgot_model) && .needs_shot_context(xgot_model)) .load_shot_foot_history()
+.XG_V7_MD5   <- "25cba9f4"
+.XGOT_V5_MD5 <- "27080691"
+xg_model    <- if (exists("xg_model_override")) xg_model_override else .load_pinned_epv_asset("xg_model_v7_nobc", .XG_V7_MD5, load_xg_model)
+xpass_model <- load_xpass_model()
+xgot_model  <- if (exists("xgot_model_override")) xgot_model_override else .load_pinned_epv_asset("xgot_model_v5_nobc", .XGOT_V5_MD5, load_xgot_model)
+# Context xG/xGOT models read pre-shot events + each shooter's earlier foot
+# shots across all leagues; loaded once and shared by both models, as in 10b.
+shot_foot_history <- if (.needs_shot_context(xg_model) || (!is.null(xgot_model) && .needs_shot_context(xgot_model))) {
+  .load_shot_foot_history()
+} else {
+  NULL
+}
 # xDuel: expected duel/aerial/tackle win prob → "duels won above expected" features
 # (replace the *_success ratios in PSR/PSV). NULL until 01b_train_duel_model.R run.
 duel_model <- tryCatch(load_duel_model(), error = function(e) {
@@ -214,7 +218,8 @@ for (league in names(league_seasons)) {
         NULL
       }
       spadl <- score_spadl_shots(spadl, events, xg_model, season = season,
-                                 shot_lookup = xg_lookup)
+                                 shot_lookup = xg_lookup,
+                                 foot_history = shot_foot_history)
 
       # Publish this league-season's scored shots for RAPM step 1, keyed on the
       # events, shot lookup and xG model they were scored from.
@@ -237,7 +242,7 @@ for (league in names(league_seasons)) {
           spadl <- add_xgot_to_spadl(spadl, xgot_model,
                                      as.data.frame(shot_ev)[, lk_cols],
                                      season = season, events = events,
-                                     foot_history = xgot_foot_history)
+                                     foot_history = shot_foot_history)
         } else if (!is.null(shot_ev)) {
           cli_alert_warning("  Skipping xGOT for {label}: shot_events lack goalmouth coords (run backfill + re-upload)")
         }
