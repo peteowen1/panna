@@ -24,12 +24,14 @@ devtools::load_all()
 # (e.g. to score only newly-added leagues against existing SPADL caches).
 # Canonical rating/display set (PANNA_RATING_LEAGUES) + bridge comps for
 # cross-league offset connectivity. Shared with skills/PSR, RAPM and 10b.
-if (!exists("LEAGUES", inherits = FALSE)) {
+if (!exists("LEAGUES")) {
   LEAGUES <- c(PANNA_RATING_LEAGUES, PANNA_BRIDGE_LEAGUES)
 }
 
-# Only process seasons from 2013-2014 onwards (2014+ data)
-START_SEASON <- "2013-2014"
+# Only process seasons from 2013-2014 onwards (2014+ data).
+# Plain exists() matches 04/04b so driver scripts can run targeted season refreshes.
+if (!exists("START_SEASON")) START_SEASON <- "2013-2014"
+if (!exists("WRITE_SCORED_SHOTS")) WRITE_SCORED_SHOTS <- TRUE
 
 # PENALTY_XG is exported from panna::constants.R (loaded via devtools::load_all())
 
@@ -357,7 +359,7 @@ for (league in names(league_seasons)) {
 # RAPM step 1 reuses an entry only when its key still matches the events it has
 # loaded; see R/scored_shots_cache.R. epv-pipeline.yml publishes this file to
 # the predictions-cache release; opta-pipeline.yml downloads it for step 1.
-if (length(scored_shot_rows) > 0) {
+if (isTRUE(WRITE_SCORED_SHOTS) && length(scored_shot_rows) > 0) {
   scored_shots_path <- file.path("data-raw", "cache", "epv", "opta_scored_shots.parquet")
   write_scored_shots(scored_shot_rows, scored_shots_path)
   cli_alert_success("Wrote scored shots for {length(scored_shot_rows)} league-seasons to {scored_shots_path}")
