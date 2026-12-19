@@ -33,10 +33,13 @@ if (coef_xg == "" && coef_gd == "") {
   stop("PSR coefficients not found. Run step 07 (07_train_psr_model.R) first.")
 }
 psr_target <- if (coef_xg != "") "xg" else "goals"
-# Within-position normalization (per-role skill means); display-only, BPM-style.
+# Within-position normalization (panna#449): compute as-of weighted_90s-weighted
+# role8 means directly from each snapshot's decayed/shrunk skills ("self"),
+# avoiding raw-vs-shrunk scale bias (e.g. 4x last_man_tackle_p90 shift) and
+# stale/zero external CSV cells. Set position_normalize <- FALSE to disable.
 .psr_position_means <- if (exists("position_normalize") && !isTRUE(position_normalize)) {
   NULL
-} else load_position_role_means()
+} else "self"
 if (psr_target == "goals") {
   cat("Note: xG coefficients not found, using goal-diff PSR instead.\n")
   cat("Re-run step 07 after fixing splint xG columns for xG-based PSR.\n\n")
@@ -283,7 +286,7 @@ psr_model_fingerprint <- digest::digest(list(
   coefficients   = vapply(file.path(.extdata, .coef_files), .fp_file, character(1), USE.NAMES = FALSE),
   coef_names     = .coef_files,
   target         = psr_target,
-  position_means = if (is.null(.psr_position_means)) "off" else
+  position_means = if (is.null(.psr_position_means)) "off" else if (identical(.psr_position_means, "self")) "self_w90" else
     .fp_file(file.path(.extdata, "position_role_means.csv")),
   decay_params   = .fp_file(decay_params_path),
   offsets        = .fp_file(file.path(cache_dir, "psr_league_offsets.parquet")),
@@ -915,6 +918,13 @@ for (i in seq_along(snapshot_dates)) {
       if (all(c("osr", "dsr") %in% names(psr))) {
         psr[, osr := osr + .boff / 2]
         psr[, dsr := dsr + .boff / 2]
+      }
+      # Keep the snapshot centered at 0 before multiplicative position
+      # calibration (panna#449): preserves every league-to-league difference
+      # while stopping the Big-5-anchored offset mean (~-0.037) from turning
+      # position factors into unintended level shifts.
+      if (identical(.psr_position_means, "self")) {
+        psr <- .center_psr_offset(psr, offset_col = ".boff", weight_col = "weighted_90s")
       }
       psr[, .boff := NULL]
     }

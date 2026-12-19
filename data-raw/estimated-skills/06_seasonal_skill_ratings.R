@@ -19,12 +19,13 @@ seasonal_lambda <- "min"
 
 cat(sprintf("Using lambda = %s for seasonal ratings\n", seasonal_lambda))
 
-# Within-position normalization artifact (per-role skill means). Loaded once;
-# passed to compute_player_psr so PSR values a player vs their role. Set
-# position_normalize <- FALSE before sourcing to disable.
+# Within-position normalization (panna#449): compute weighted_90s-weighted
+# role8 means directly from each season's decayed/shrunk skills ("self"),
+# avoiding raw-vs-shrunk scale bias and broken/zero era cells in external CSVs.
+# Set position_normalize <- FALSE before sourcing to disable.
 .psr_position_means <- if (exists("position_normalize") && !isTRUE(position_normalize)) {
   NULL
-} else load_position_role_means()
+} else "self"
 
 # extract_season_end_year() is defined in R/utils.R
 
@@ -728,6 +729,10 @@ if (nrow(seasonal_psr) > 0 && !is.null(psr_primary_league)) {
     psr_dt <- merge(psr_dt, psr_primary_league,
                     by = c("player_id", "season_end_year"), all.x = TRUE)
     psr_dt <- apply_psr_league_offsets(psr_dt, psr_offsets, verbose = TRUE)
+    if (identical(.psr_position_means, "self")) {
+      psr_dt <- .center_psr_offset(psr_dt, offset_col = "psr_league_offset",
+                                   weight_col = "weighted_90s", by = "season_end_year")
+    }
     psr_dt[, league := NULL]  # don't leak league into the saved seasonal table
     seasonal_psr <- as.data.frame(psr_dt)
   }
