@@ -2643,3 +2643,169 @@ test_that(".estimate_prematch_skills_batch preserves caller data.table and handl
     expect_equal(b$extra_25_p90, s$extra_25_p90, tolerance = 1e-12)
   }
 })
+
+# ============================================================================
+# panna#449: skill-scale role normalization ("self") & zero-era guards
+# ============================================================================
+
+test_that("position_means = 'self' eliminates raw-vs-shrunk bias under a 4x stat jump (panna#449)", {
+  # Simulate the exact #449 failure mode: Opta's raw 2027 CB last_man_tackle_p90
+  # jumped 4x to 0.052 while decayed/shrunk CB skill estimates sit around 0.020.
+  # Subtracting raw match means penalizes every CB by ~-0.043; self-centering on
+  # the shrunk skills themselves leaves every role (including GK) at weighted mean 0.
+  skills <- data.table::data.table(
+    player_id = paste0("p", 1:12),
+    primary_position = c(rep("DEF", 4), rep("FWD", 4), rep("GK", 4)),
+    weighted_90s = c(25, 20, 15, 0.5, 25, 20, 15, 0.5, 25, 20, 15, 0.2),
+    season_end_year = 2027L,
+    last_man_tackle_p90 = c(0.025, 0.021, 0.017, 0.005, 0.001, 0.001, 0.001, 0.001, 0, 0, 0, 0),
+    npxg_per90 = c(0.05, 0.04, 0.03, 0.02, 0.35, 0.30, 0.25, 0.15, 0, 0, 0, 0),
+    passes_accurate_p90 = c(55, 50, 45, 35, 25, 22, 18, 15, 20, 18, 15, 10),
+    gsaa_per90 = c(rep(0, 8), 0.15, 0.05, -0.05, -0.25)
+  )
+  skills <- .with_all_coef_cols(skills)
+  roles <- c(rep("CB", 4), rep("ST", 4), rep("GK", 4))
+  is_gk <- roles == "GK"
+
+  # Raw external means table carrying the 4x jumped 2027 CB LMT (0.052)
+  raw_pm <- data.table::data.table(
+    season_end_year = c(rep(2027L, 9), rep(NA_integer_, 9)),
+    role = rep(c("CB", "ST", "GK"), times = 6),
+    stat_name = rep(rep(c("last_man_tackle_p90", "npxg_per90", "passes_accurate_p90"), each = 3), 2),
+    mean = c(
+      0.052, 0.001, 0,  0.045, 0.28, 0,  50, 22, 18,
+      0.018, 0.001, 0,  0.045, 0.28, 0,  50, 22, 18
+    )
+  )
+
+  old_psr <- suppressWarnings(compute_player_psr(
+    skills, center = TRUE, target = "xg",
+    position_means = raw_pm, is_gk = is_gk, role_override = roles
+  ))
+  old_psr[, role := roles[match(player_id, skills$player_id)]]
+  old_cb_wm <- stats::weighted.mean(old_psr[role == "CB"]$psr, old_psr[role == "CB"]$weighted_90s)
+  old_st_wm <- stats::weighted.mean(old_psr[role == "ST"]$psr, old_psr[role == "ST"]$weighted_90s)
+  # Confirm the raw-vs-shrunk penalty hits CBs relative to STs under external raw means
+  expect_lt(old_cb_wm, old_st_wm - 0.02)
+
+  # Self-centering on the shrunk skills eliminates the CB-vs-ST gap AND GK drift
+  new_psr <- compute_player_psr(
+    skills, center = TRUE, target = "xg",
+    position_means = "self", is_gk = is_gk, role_override = roles
+  )
+  new_psr[, role := roles[match(player_id, skills$player_id)]]
+  for (r in c("CB", "ST", "GK")) {
+    sub <- new_psr[role == r]
+    expect_equal(stats::weighted.mean(sub$psr, sub$weighted_90s), 0, tolerance = 1e-12, info = r)
+    expect_equal(stats::weighted.mean(sub$osr, sub$weighted_90s), 0, tolerance = 1e-12, info = r)
+    expect_equal(stats::weighted.mean(sub$dsr, sub$weighted_90s), 0, tolerance = 1e-12, info = r)
+  }
+  expect_equal(new_psr$osr + new_psr$dsr, new_psr$psr, tolerance = 1e-12)
+  # Within-CB ordering is preserved exactly
+  expect_equal(order(new_psr[role == "CB"]$psr), order(old_psr[role == "CB"]$psr))
+})
+
+test_that("compute_skill_role_means weights by weighted_90s and guards OTHER collapse (panna#449)", {
+  sk <- data.table::data.table(
+    player_id = paste0("p", 1:4),
+    primary_position = c("DEF", "DEF", "FWD", "FWD"),
+    weighted_90s = c(30, 1, 30, 1),
+    shots_p90 = c(1.0, 10.0, 4.0, 10.0)
+  )
+  pm <- panna:::compute_skill_role_means(sk, skill_cols = "shots_p90",
+                                         role_override = c("CB", "CB", "ST", "ST"))
+  expect_equal(pm[role == "CB"]$mean, (30 * 1.0 + 1 * 10.0) / 31, tolerance = 1e-12)
+  expect_equal(pm[role == "ST"]$mean, (30 * 4.0 + 1 * 10.0) / 31, tolerance = 1e-12)
+
+  # Collapse to OTHER must still abort in self mode
+  expect_error(
+    panna:::.position_normalize_skills(data.table::copy(sk), "self",
+                                       role_override = rep("OTHER", 4)),
+    "OTHER|REAL role"
+  )
+})
+
+test_that("compute_position_role_means drops all-zero dead seasons and does not dilute fallback (panna#449)", {
+  # Season 2026 has real npxg_per90; season 2027 was zero-filled by a missing xMetrics join.
+  ms <- data.table::data.table(
+    player_id = rep(paste0("p", 1:6), each = 20),
+    position = rep(c("Defender", "Striker"), each = 60),
+    position_side = "Centre",
+    season = rep(c(rep("2025-2026", 10), rep("2026-2027", 10)), 6),
+    npxg_per90 = ifelse(rep(c(rep(2026L, 10), rep(2027L, 10)), 6) == 2026L,
+                        rep(c(0.05, 0.30), each = 60), 0),
+    shots_p90 = rep(c(0.5, 3.0), each = 60)
+  )
+  expect_warning(
+    pm <- compute_position_role_means(ms, c("npxg_per90", "shots_p90"),
+                                      min_n = 10L, role_grain = "role8"),
+    "all-zero.*2027.*npxg_per90|npxg_per90"
+  )
+  # 2027 npxg_per90 rows must be dropped; 2026 npxg_per90 and 2027 shots_p90 kept
+  expect_equal(nrow(pm[season_end_year == 2027L & stat_name == "npxg_per90"]), 0L)
+  expect_gt(nrow(pm[season_end_year == 2026L & stat_name == "npxg_per90"]), 0L)
+  expect_gt(nrow(pm[season_end_year == 2027L & stat_name == "shots_p90"]), 0L)
+  # Role-overall fallback must NOT be diluted by 50% toward 0 from the dead 2027 rows
+  expect_equal(pm[is.na(season_end_year) & role == "CB" & stat_name == "npxg_per90"]$mean, 0.05, tolerance = 1e-12)
+  expect_equal(pm[is.na(season_end_year) & role == "ST" & stat_name == "npxg_per90"]$mean, 0.30, tolerance = 1e-12)
+})
+
+test_that(".position_normalize_skills guards against all-zero era rows in an external table (panna#449)", {
+  # Simulate a stale position_role_means.csv whose 2027 npxg_per90 rows are all 0.000000
+  # while its season_end_year = NA fallback holds real means (CB 0.045, ST 0.285).
+  pm_bad <- data.table::data.table(
+    season_end_year = c(2027L, 2027L, NA_integer_, NA_integer_),
+    role = c("CB", "ST", "CB", "ST"),
+    stat_name = "npxg_per90",
+    mean = c(0, 0, 0.045, 0.285)
+  )
+  dt <- data.table::data.table(
+    player_id = c("cb1", "st1"),
+    season_end_year = c(2027L, 2027L),
+    primary_position = c("DEF", "FWD"),
+    npxg_per90 = c(0.045, 0.285)
+  )
+  expect_warning(
+    norm <- panna:::.position_normalize_skills(data.table::copy(dt), pm_bad,
+                                               role_override = c("CB", "ST")),
+    "all-zero era cell|npxg_per90@2027"
+  )
+  # Both average CB and average ST must normalize to 0 via the fallback, not stay at +0.045 / +0.285
+  expect_equal(norm$npxg_per90, c(0, 0), tolerance = 1e-12)
+})
+
+test_that("shipped position_role_means.csv has no dead all-zero era xMetrics rows (panna#449)", {
+  pm <- load_position_role_means()
+  expect_false(is.null(pm))
+  se_chk <- pm[!is.na(season_end_year), .(all_zero = all(!is.finite(mean) | mean == 0)),
+               by = .(season_end_year, stat_name)]
+  ro_chk <- pm[is.na(season_end_year), .(any_nz = any(is.finite(mean) & mean != 0)),
+               by = stat_name]
+  bad <- merge(se_chk[all_zero == TRUE], ro_chk[any_nz == TRUE], by = "stat_name")
+  expect_equal(nrow(bad), 0L)
+})
+
+test_that(".center_psr_offset centers applied league offsets while preserving differences and osr+dsr=psr", {
+  dt <- data.table::data.table(
+    player_id = paste0("p", 1:4),
+    season_end_year = c(2026L, 2026L, 2027L, 2027L),
+    weighted_90s = c(30, 10, 20, 20),
+    psr = c(0.10, -0.04, 0.08, -0.02),
+    osr = c(0.06, -0.02, 0.05, -0.01),
+    dsr = c(0.04, -0.02, 0.03, -0.01),
+    psr_league_offset = c(0.01, -0.05, 0.00, -0.06)
+  )
+  # Ungrouped (weekly snapshot mode)
+  u <- panna:::.center_psr_offset(data.table::copy(dt), "psr_league_offset")
+  expect_equal(u$psr[1] - u$psr[2], dt$psr[1] - dt$psr[2], tolerance = 1e-12)
+  expect_equal(u$osr + u$dsr, u$psr, tolerance = 1e-12)
+  expected_m <- stats::weighted.mean(dt$psr_league_offset, dt$weighted_90s)
+  expect_equal(u$psr, dt$psr - expected_m, tolerance = 1e-12)
+
+  # Grouped by season_end_year (seasonal mode)
+  g <- panna:::.center_psr_offset(data.table::copy(dt), "psr_league_offset", by = "season_end_year")
+  m26 <- stats::weighted.mean(dt$psr_league_offset[1:2], dt$weighted_90s[1:2])
+  m27 <- stats::weighted.mean(dt$psr_league_offset[3:4], dt$weighted_90s[3:4])
+  expect_equal(g$psr, dt$psr - c(m26, m26, m27, m27), tolerance = 1e-12)
+  expect_equal(g$osr + g$dsr, g$psr, tolerance = 1e-12)
+})

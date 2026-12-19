@@ -2194,6 +2194,50 @@ compute_position_role_means <- function(player_stats, skill_cols, min_n = 200L,
   dt[, .role := if (role_grain == "role8") .player_role8(dt) else .player_role(dt)]
   dt[, .sey := .season_end_year_col(dt)]
   cols <- intersect(skill_cols, names(dt))
+  if (length(cols) == 0L) {
+    return(data.table::data.table(
+      season_end_year = integer(0), role = character(0),
+      stat_name = character(0), mean = numeric(0)
+    ))
+  }
+
+  # Guard against missing/unjoined upstream coverage (e.g. a season whose
+  # xMetrics files were absent and zero-filled by enrich_match_stats_with_xmetrics,
+  # panna#449): if an entire season has identically 0 across every row for a
+  # stat that is non-zero elsewhere, drop that dead (season, stat) from both
+  # the per-era table and the role-overall pooled fallback so 0.000000 cells
+  # are never written and never dilute the fallback mean.
+  dead_se <- list()
+  has_sey <- any(!is.na(dt$.sey))
+  if (has_sey) {
+    seys <- sort(unique(dt$.sey[!is.na(dt$.sey)]))
+    for (s in cols) {
+      v <- dt[[s]]
+      if (!any(is.finite(v) & v != 0)) next
+      for (yr in seys) {
+        vy <- v[!is.na(dt$.sey) & dt$.sey == yr]
+        if (length(vy) > 0L && any(is.finite(vy)) && all(!is.finite(vy) | vy == 0)) {
+          dead_se[[length(dead_se) + 1L]] <- data.table::data.table(
+            season_end_year = yr, stat_name = s
+          )
+        }
+      }
+    }
+  }
+  dead_dt <- if (length(dead_se)) {
+    data.table::rbindlist(dead_se)
+  } else {
+    data.table::data.table(season_end_year = integer(0), stat_name = character(0))
+  }
+  if (nrow(dead_dt) > 0L) {
+    by_yr <- dead_dt[, .(stats = paste(stat_name, collapse = ", ")), by = season_end_year]
+    summary_txt <- paste(sprintf("%d (%s)", by_yr$season_end_year, by_yr$stats), collapse = "; ")
+    cli::cli_warn(c(
+      "compute_position_role_means: dropped {nrow(dead_dt)} all-zero (season, stat) cell(s) indicating missing upstream coverage (panna#449).",
+      "i" = "Dropped: {summary_txt}",
+      "i" = "Those eras will fall back to the role-overall mean instead of writing 0.000000."
+    ))
+  }
 
   # Per (season, role) cells with enough data.
   by_se <- dt[!is.na(.sey),
@@ -2204,15 +2248,146 @@ compute_position_role_means <- function(player_stats, skill_cols, min_n = 200L,
   long_se <- data.table::melt(by_se, id.vars = c("season_end_year", "role"),
                               variable.name = "stat_name", value.name = "mean",
                               variable.factor = FALSE)
+  if (nrow(dead_dt) > 0L && nrow(long_se) > 0L) {
+    dead_keys <- paste(dead_dt$season_end_year, dead_dt$stat_name)
+    long_se <- long_se[!paste(season_end_year, stat_name) %in% dead_keys]
+  }
 
-  # Role-overall fallback (all eras pooled) for thin/missing (season, role) cells.
-  by_role <- dt[, lapply(.SD, function(v) mean(v, na.rm = TRUE)),
-                by = .(role = .role), .SDcols = cols]
+  # Role-overall fallback (all valid eras pooled) for thin/missing (season, role) cells.
+  if (nrow(dead_dt) > 0L) {
+    dead_by_stat <- split(dead_dt$season_end_year, dead_dt$stat_name)
+    role_parts <- lapply(cols, function(s) {
+      bad_yrs <- dead_by_stat[[s]]
+      sub_dt <- if (length(bad_yrs)) dt[is.na(.sey) | !(.sey %in% bad_yrs)] else dt
+      sub_dt[, .(stat_name = s, mean = mean(get(s), na.rm = TRUE)), by = .(role = .role)]
+    })
+    long_role <- data.table::rbindlist(role_parts, use.names = TRUE)
+    long_role[, season_end_year := NA_integer_]
+  } else {
+    by_role <- dt[, lapply(.SD, function(v) mean(v, na.rm = TRUE)),
+                  by = .(role = .role), .SDcols = cols]
+    long_role <- data.table::melt(by_role, id.vars = "role", variable.name = "stat_name",
+                                  value.name = "mean", variable.factor = FALSE)
+    long_role[, season_end_year := NA_integer_]
+  }
+
+  data.table::rbindlist(list(long_se, long_role), use.names = TRUE)[]
+}
+
+#' Skill-scale per-role means from decayed/shrunk skill estimates (panna#449)
+#'
+#' Computes per-role (and per-(season, role) when multiple seasons are present)
+#' weighted means directly on the decayed/shrunk skill estimates being scored.
+#' Using skill-scale means instead of raw single-match means eliminates the
+#' raw-vs-shrunk scale bias (e.g. a 4x tagging jump in \code{last_man_tackle_p90}
+#' or broad-group prior shrinkage mismatch) by construction.
+#'
+#' Weighting by \code{weighted_90s} (when present) anchors each role mean on
+#' active playing volume rather than retired/inactive players shrunk toward
+#' broad priors. Falls back to unweighted mean if \code{weight_col} is absent
+#' or sums to zero within a role.
+#'
+#' @param skills Player skill estimates table (one row per player, or per
+#'   player-season).
+#' @param skill_cols Skill feature columns to summarise; defaults to all
+#'   detected PSR/GK skill columns present in \code{skills}.
+#' @param is_gk Optional logical vector marking GK rows (matches scorer split).
+#' @param role_override Optional character vector of role labels (one per row).
+#' @param weight_col Name of the weight column (default \code{"weighted_90s"}).
+#' @param min_n Minimum rows for a per-(season, role) cell when multiple seasons
+#'   are present (default 20L).
+#' @return data.table(season_end_year, role, stat_name, mean).
+#' @keywords internal
+compute_skill_role_means <- function(skills, skill_cols = NULL, is_gk = NULL,
+                                     role_override = NULL,
+                                     weight_col = "weighted_90s",
+                                     min_n = 20L) {
+  dt <- data.table::as.data.table(skills)
+  if (is.null(is_gk)) is_gk <- .detect_gk_rows(dt)
+  if (!is.null(role_override)) {
+    if (length(role_override) != nrow(dt)) {
+      cli::cli_abort(c(
+        "`role_override` must have one entry per row of `skills`.",
+        "x" = "Got {length(role_override)} for {nrow(dt)} row{?s}."
+      ))
+    }
+    role <- .psv_pin_gk(toupper(as.character(role_override)), is_gk)
+    role[is.na(role)] <- "OTHER"
+  } else if (all(c("position", "position_side") %in% names(dt))) {
+    role <- .player_role8(dt, is_gk = is_gk)
+  } else {
+    role <- .player_role(dt, is_gk = is_gk)
+  }
+
+  # Same collapse-to-OTHER guard as external-table normalization.
+  matched <- if (nrow(dt) > 0L) mean(role != "OTHER") else 1
+  other_share <- if (nrow(dt) > 0L) mean(role == "OTHER") else 0
+  if (nrow(dt) > 0L && matched < 0.5) {
+    cli::cli_abort(c(
+      "position normalization (self): only {round(100 * matched, 1)}% of rows resolve to a REAL role; {round(100 * other_share, 1)}% fell through to \"OTHER\".",
+      "x" = "Those rows would be normalized against a pooled substitute mean rather than their own position.",
+      "i" = "Resolved roles: {paste(utils::head(unique(role), 8), collapse = ', ')}",
+      "i" = "Pass `role_override` resolved from match stats before any column narrowing."
+    ))
+  }
+
+  if (is.null(skill_cols)) {
+    skill_cols <- union(.detect_skill_stat_cols(dt),
+                        union(.get_psr_skill_cols(), .get_gk_skill_cols()))
+  }
+  cols <- intersect(skill_cols, names(dt))
+  cols <- cols[vapply(cols, function(s) is.numeric(dt[[s]]), logical(1))]
+  if (length(cols) == 0L || nrow(dt) == 0L) {
+    return(data.table::data.table(
+      season_end_year = integer(0), role = character(0),
+      stat_name = character(0), mean = numeric(0)
+    ))
+  }
+
+  w <- if (!is.null(weight_col) && weight_col %in% names(dt)) {
+    wv <- as.numeric(dt[[weight_col]])
+    wv[!is.finite(wv) | wv < 0] <- 0
+    wv
+  } else {
+    rep(1, nrow(dt))
+  }
+
+  .wmean <- function(v, wt) {
+    ok <- is.finite(v)
+    if (!any(ok)) return(NA_real_)
+    vo <- v[ok]
+    wo <- wt[ok]
+    sw <- sum(wo)
+    if (sw > 0) sum(wo * vo) / sw else mean(vo)
+  }
+
+  work <- dt[, cols, with = FALSE]
+  work[, .role := role]
+  work[, .w := w]
+  sey <- .season_end_year_col(dt)
+  n_seasons <- length(unique(sey[!is.na(sey)]))
+
+  parts <- list()
+  if (n_seasons > 1L) {
+    work[, .sey := sey]
+    by_se <- work[!is.na(.sey),
+                  c(list(.n = .N), lapply(.SD, .wmean, wt = .w)),
+                  by = .(season_end_year = .sey, role = .role), .SDcols = cols]
+    by_se <- by_se[.n >= min_n]
+    by_se[, .n := NULL]
+    long_se <- data.table::melt(by_se, id.vars = c("season_end_year", "role"),
+                                variable.name = "stat_name", value.name = "mean",
+                                variable.factor = FALSE)
+    parts[[length(parts) + 1L]] <- long_se
+  }
+
+  by_role <- work[, lapply(.SD, .wmean, wt = .w), by = .(role = .role), .SDcols = cols]
   long_role <- data.table::melt(by_role, id.vars = "role", variable.name = "stat_name",
                                 value.name = "mean", variable.factor = FALSE)
   long_role[, season_end_year := NA_integer_]
+  parts[[length(parts) + 1L]] <- long_role
 
-  data.table::rbindlist(list(long_se, long_role), use.names = TRUE)[]
+  data.table::rbindlist(parts, use.names = TRUE)[]
 }
 
 #' Load the bundled within-position normalization artifact
@@ -2273,12 +2448,27 @@ load_psv_match_reliability <- function() {
 }
 
 # Subtract the per-(era, role) skill mean before scoring (no-op when
-# position_means NULL). Looks up the player-season's era; falls back to the
-# role-overall mean (season_end_year = NA) when the (season, role) cell is absent.
+# position_means NULL). Supports two modes:
+#   - "self" (panna#449): compute weighted_90s-weighted per-role means directly
+#     from `dt` via compute_skill_role_means(), guaranteeing zero raw-vs-shrunk
+#     scale bias across seasons and stat-definition shifts.
+#   - data.frame/data.table (e.g. load_position_role_means()): look up the
+#     player-season's era and fall back to the role-overall mean
+#     (season_end_year = NA) when the (season, role) cell is absent or dead
+#     all-zero across every role while the fallback is non-zero.
 .position_normalize_skills <- function(dt, position_means, is_gk = NULL,
                                        role_override = NULL) {
-  if (is.null(position_means) || nrow(position_means) == 0) return(dt)
-  pm <- data.table::as.data.table(position_means)
+  if (is.null(position_means)) return(dt)
+  self_mode <- is.character(position_means) && length(position_means) == 1L &&
+    identical(position_means, "self")
+  if (self_mode) {
+    if (nrow(dt) == 0L) return(dt)
+    pm <- compute_skill_role_means(dt, is_gk = is_gk, role_override = role_override)
+    if (nrow(pm) == 0L) return(dt)
+  } else {
+    if (NROW(position_means) == 0L) return(dt)
+    pm <- data.table::as.data.table(position_means)
+  }
   has_era <- "season_end_year" %in% names(pm)
 
   # Resolve the role at whatever grain the artifact is keyed on. Detected from
@@ -2341,20 +2531,38 @@ load_psv_match_reliability <- function() {
   # Lockstep guard: a skill feature present in the data but ABSENT from the means
   # artifact is silently NOT normalized (defeats the BPM adjustment for it). Warn
   # so a stale position_role_means.csv (added a feature, forgot 07b) is visible.
-  skill_in_dt <- intersect(union(.get_psr_skill_cols(), .get_gk_skill_cols()), names(dt))
-  unnorm <- setdiff(skill_in_dt, pm_stats)
-  if (length(unnorm)) {
-    cli::cli_warn(c(
-      "position normalization: {length(unnorm)} skill column(s) absent from position_role_means.csv -- NOT normalized.",
-      "i" = "Rebuild via 07b_build_position_means.R after adding features: {paste(unnorm, collapse = ', ')}"
-    ))
+  if (!self_mode) {
+    skill_in_dt <- intersect(union(.get_psr_skill_cols(), .get_gk_skill_cols()), names(dt))
+    unnorm <- setdiff(skill_in_dt, pm_stats)
+    if (length(unnorm)) {
+      cli::cli_warn(c(
+        "position normalization: {length(unnorm)} skill column(s) absent from position_role_means.csv -- NOT normalized.",
+        "i" = "Rebuild via 07b_build_position_means.R after adding features: {paste(unnorm, collapse = ', ')}"
+      ))
+    }
   }
+
+  # Scorer-side guard against dead all-zero era cells in an external table
+  # (panna#449): if every role in an era has mean == 0 for a stat whose
+  # role-overall fallback is non-zero, ignore those dead era cells so lookup
+  # falls back to the non-zero role-overall mean rather than subtracting 0.
+  zero_era_hits <- character(0)
   for (s in stats) {
     lk <- pm[stat_name == s]
     if (has_era) {
       se_lk <- lk[!is.na(season_end_year)]
-      sub <- se_lk$mean[match(paste(sey, role), paste(se_lk$season_end_year, se_lk$role))]
       ro_lk <- lk[is.na(season_end_year)]
+      if (!self_mode && nrow(se_lk) > 0L && nrow(ro_lk) > 0L &&
+          any(is.finite(ro_lk$mean) & ro_lk$mean != 0)) {
+        era_chk <- se_lk[, .(all_zero = all(!is.finite(mean) | mean == 0)),
+                         by = season_end_year]
+        bad_yrs <- era_chk[all_zero == TRUE]$season_end_year
+        if (length(bad_yrs) > 0L) {
+          zero_era_hits <- c(zero_era_hits, sprintf("%s@%s", s, paste(bad_yrs, collapse = "/")))
+          se_lk <- se_lk[!(season_end_year %in% bad_yrs)]
+        }
+      }
+      sub <- se_lk$mean[match(paste(sey, role), paste(se_lk$season_end_year, se_lk$role))]
       fb <- ro_lk$mean[match(role, ro_lk$role)]
       sub[is.na(sub)] <- fb[is.na(sub)]
     } else {
@@ -2362,6 +2570,13 @@ load_psv_match_reliability <- function() {
     }
     sub[is.na(sub)] <- 0
     dt[, (s) := get(s) - sub]
+  }
+  if (length(zero_era_hits) > 0L) {
+    cli::cli_warn(c(
+      "position normalization: ignored {length(zero_era_hits)} all-zero era cell(s) in position_means and fell back to role-overall means (panna#449).",
+      "i" = "Affected stat@season: {paste(utils::head(zero_era_hits, 10), collapse = ', ')}{if (length(zero_era_hits) > 10) ', ...' else ''}",
+      "i" = "Rebuild position_role_means.csv via 07b_build_position_means.R with full xMetrics coverage."
+    ))
   }
   dt[]
 }
@@ -2956,9 +3171,13 @@ GK_DISTRIBUTION_STATS <- c("passes_p90_kadj", "passes_accurate_p90_kadj", "long_
 #'   difference (0.1428 vs 0.1431 goals / 0.1360 xG). Differences across sets
 #'   are small (<1 R2 point), so the switch costs no predictive accuracy while
 #'   materially improving valuation.
-#' @param position_means Optional pre-computed position-mean lookup table used
-#'   to center skill columns before scoring (see \code{\link{compute_player_psv}}).
-#'   If \code{NULL}, no cross-position centering is applied.
+#' @param position_means Within-position normalization specification used to
+#'   center skill columns before scoring: \code{NULL} (no cross-position
+#'   centering), \code{"self"} (compute \code{weighted_90s}-weighted per-role
+#'   means directly from \code{skills} via \code{compute_skill_role_means()},
+#'   eliminating raw-vs-shrunk scale bias across seasons and stat-definition
+#'   shifts, panna#449), or a pre-computed lookup table (see
+#'   \code{\link{load_position_role_means}}).
 #' @param gk_goal_scale \strong{Superseded} by
 #'   \code{\link{apply_psr_calibration}}, which covers goalkeepers along with
 #'   every other position AND is applied at the correct point (after the
@@ -3014,6 +3233,13 @@ compute_player_psr <- function(skills, center = TRUE,
   dt <- .position_normalize_skills(dt, position_means, is_gk = is_gk,
                                    role_override = role_override)
 
+  # When position_means = "self", every role (including GK) is already centered
+  # on its weighted_90s-weighted skill mean (so weighted mean psr_raw == 0 in
+  # every role). Running unweighted calculate_psr(center = TRUE) separately on
+  # outfield vs GK afterwards would let inactive/retired low-minute keepers
+  # shift active GKs relative to outfielders (panna#449).
+  inner_center <- if (identical(position_means, "self")) FALSE else center
+
   has_gks <- any(is_gk, na.rm = TRUE)
   has_outfield <- any(!is_gk, na.rm = TRUE)
 
@@ -3034,10 +3260,10 @@ compute_player_psr <- function(skills, center = TRUE,
 
     if (!is.null(osr_coef) && !is.null(dsr_coef)) {
       results$outfield <- calculate_psr_components(
-        outfield_skills, margin_coef, osr_coef, dsr_coef, center = center
+        outfield_skills, margin_coef, osr_coef, dsr_coef, center = inner_center
       )
     } else {
-      results$outfield <- calculate_psr(outfield_skills, margin_coef, center = center)
+      results$outfield <- calculate_psr(outfield_skills, margin_coef, center = inner_center)
     }
   }
 
@@ -3066,9 +3292,9 @@ compute_player_psr <- function(skills, center = TRUE,
       # had conceding raise DSR and errors raise OSR.
       gk_sp <- .gk_split_coefficients(gk_margin_coef, present = names(gk_skills))
       results$gk <- if (is.null(gk_sp$osr) || is.null(gk_sp$dsr)) {
-        .gk_fill_components(calculate_psr(gk_skills, gk_margin_coef, center = center), osr_empty = is.null(gk_sp$osr))
+        .gk_fill_components(calculate_psr(gk_skills, gk_margin_coef, center = inner_center), osr_empty = is.null(gk_sp$osr))
       } else {
-        calculate_psr_components(gk_skills, gk_margin_coef, gk_sp$osr, gk_sp$dsr, center = center)
+        calculate_psr_components(gk_skills, gk_margin_coef, gk_sp$osr, gk_sp$dsr, center = inner_center)
       }
 
       # Legacy GK-only scale. Superseded by the position calibration applied to
@@ -3595,6 +3821,70 @@ apply_psr_league_offsets <- function(psr_dt, offsets, verbose = FALSE) {
   if (isTRUE(verbose)) {
     n_adj <- dt[psr_league_offset != 0, .N]
     cli::cli_inform("Applied PSR league offsets to {n_adj} of {nrow(dt)} rows.")
+  }
+  dt[]
+}
+
+#' Zero-center an applied additive league offset across a PSR snapshot or season
+#'
+#' Cross-league offsets are anchored at Big-5 = 0, so across all ~31 leagues
+#' their weighted mean is roughly -0.037. Adding them to a role-centered
+#' (zero-mean) PSR shifts the global population mean below zero right before
+#' multiplicative position calibration (\code{psr * factor}), which turns
+#' position factors into unintended level shifts and biases starter-minutes
+#' calibration fits (panna#449). Subtracting a single scalar weighted mean of
+#' the offset per snapshot (or per \code{by} group) preserves every relative
+#' league and player difference exactly while keeping the population centered
+#' at 0 before multiplicative scaling.
+#'
+#' @param psr_dt data.table with \code{psr} (and optionally \code{osr}/\code{dsr}).
+#' @param offset_col Name of the numeric offset column already added to \code{psr}.
+#' @param weight_col Name of the weight column (default \code{"weighted_90s"}).
+#' @param by Optional character vector of grouping columns (e.g. \code{"season_end_year"}).
+#' @return \code{psr_dt} shifted by a scalar constant per group, preserving
+#'   \code{osr + dsr == psr}.
+#' @keywords internal
+#' @noRd
+.center_psr_offset <- function(psr_dt, offset_col = "psr_league_offset",
+                               weight_col = "weighted_90s", by = NULL) {
+  dt <- data.table::as.data.table(psr_dt)
+  if (nrow(dt) == 0L || !offset_col %in% names(dt) || !"psr" %in% names(dt)) {
+    return(dt[])
+  }
+  .wmean_off <- function(off, wt) {
+    ok <- is.finite(off)
+    if (!any(ok)) return(0)
+    oo <- off[ok]
+    wo <- wt[ok]
+    sw <- sum(wo)
+    if (sw > 0) sum(wo * oo) / sw else mean(oo)
+  }
+  w <- if (!is.null(weight_col) && weight_col %in% names(dt)) {
+    wv <- as.numeric(dt[[weight_col]])
+    wv[!is.finite(wv) | wv < 0] <- 0
+    wv
+  } else {
+    rep(1, nrow(dt))
+  }
+  if (is.null(by) || length(by) == 0L) {
+    m <- .wmean_off(as.numeric(dt[[offset_col]]), w)
+    if (is.finite(m) && m != 0) {
+      dt[, psr := psr - m]
+      if (all(c("osr", "dsr") %in% names(dt))) {
+        dt[, osr := osr - m / 2]
+        dt[, dsr := dsr - m / 2]
+      }
+    }
+  } else {
+    dt[, .cpo_w := w]
+    dt[, .cpo_m := .wmean_off(as.numeric(get(offset_col)), .cpo_w), by = by]
+    dt[!is.finite(.cpo_m), .cpo_m := 0]
+    dt[, psr := psr - .cpo_m]
+    if (all(c("osr", "dsr") %in% names(dt))) {
+      dt[, osr := osr - .cpo_m / 2]
+      dt[, dsr := dsr - .cpo_m / 2]
+    }
+    dt[, c(".cpo_w", ".cpo_m") := NULL]
   }
   dt[]
 }

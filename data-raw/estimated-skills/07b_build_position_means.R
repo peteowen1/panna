@@ -54,6 +54,20 @@ skill_cols <- intersect(skill_cols, names(ms))
 # primary_position and must pass role_override -- if any of them is missed,
 # .position_normalize_skills() aborts rather than silently skipping.
 pm <- compute_position_role_means(ms, skill_cols, role_grain = "role8")
+# Integrity guard (panna#449): refuse to write a position_role_means.csv where
+# every role in a season has mean == 0 for a stat that is non-zero in the
+# role-overall fallback (symptom of a missing/empty xMetrics join for that era).
+se_chk <- pm[!is.na(season_end_year), .(all_zero = all(!is.finite(mean) | mean == 0)),
+             by = .(season_end_year, stat_name)]
+ro_chk <- pm[is.na(season_end_year), .(any_nz = any(is.finite(mean) & mean != 0)),
+             by = stat_name]
+bad_cells <- merge(se_chk[all_zero == TRUE], ro_chk[any_nz == TRUE], by = "stat_name")
+if (nrow(bad_cells) > 0L) {
+  cli::cli_abort(c(
+    "position_role_means integrity check failed: {nrow(bad_cells)} all-zero (season, stat) group(s) survived build (panna#449).",
+    "i" = "Cells: {paste(sprintf('%s@%d', bad_cells$stat_name, bad_cells$season_end_year), collapse = ', ')}"
+  ))
+}
 out <- file.path("inst", "extdata", "position_role_means.csv")
 fwrite(pm, out)
 cli::cli_alert_success("Saved {out}: {uniqueN(pm$role)} roles x {uniqueN(pm$stat_name)} stats = {nrow(pm)} rows")
