@@ -892,3 +892,167 @@ test_that(".note_degraded appends to the non-fatal marker the workflow reads", {
   lines <- readLines(file.path(d, ".nonfatal_step_failures"))
   expect_equal(lines, c("step 12d (degraded): first", "step 12d (degraded): second"))
 })
+
+# ============================================================
+# Unrated squad coverage fill + guard (panna#503)
+# ============================================================
+
+test_that("unrated squad fill prices missing share from Elo, leaves fully rated clubs unchanged (panna#503)", {
+  e <- .dts_source_only()
+  # 8 fully rated clubs on an exact linear Elo -> metric relationship (with
+  # negative values for weak clubs, matching real weak-league squads), plus 4
+  # low-coverage cup clubs whose raw .wsum landed near 0 because unrated
+  # players were summed as 0.
+  elos_full <- seq(1350, 1700, by = 50)
+  panna_full <- -3.0 + 0.002 * elos_full
+  off_full <- -1.8 + 0.0012 * elos_full
+  def_full <- panna_full - off_full
+  psr_full <- -4.5 + 0.0028 * elos_full
+
+  full_dt <- data.table::data.table(
+    team = paste0("Full", seq_along(elos_full)),
+    league = "ENG",
+    elo = elos_full,
+    panna = panna_full, offense = off_full, defense = def_full,
+    epr = panna_full * 0.5, psr = psr_full, spmr = 0,
+    squad_n = 26L, n_rated = 26L, rating_coverage = 1.0
+  )
+  # Virtus-like low-coverage clubs: weak Elo, 0% to 15% rated so raw sum ~ 0.
+  low_dt <- data.table::data.table(
+    team = c("Virtus", "MinnowA", "MinnowB", "MinnowC"),
+    league = "UECL",
+    elo = c(1430, 1360, 1490, 1400),
+    panna = c(0, 0, -0.005, 0.002),
+    offense = c(0, 0, -0.003, 0.001),
+    defense = c(0, 0, -0.002, 0.001),
+    epr = c(0, 0, -0.002, 0),
+    psr = c(0, 0, -0.02, 0),
+    spmr = 0,
+    squad_n = 26L, n_rated = c(0L, 0L, 4L, 2L),
+    rating_coverage = c(0, 0, 0.15, 0.08)
+  )
+  inp <- data.table::rbindlist(list(full_dt, low_dt))
+  inp_snap <- data.table::copy(inp)
+
+  out <- suppressMessages(e$.fill_unrated_squad_metrics(inp))
+
+  # Input is not mutated by reference.
+  expect_identical(inp$panna, inp_snap$panna)
+
+  # Fully rated clubs are bit-identical across every metric.
+  expect_equal(out[rating_coverage == 1, panna], full_dt$panna, tolerance = 0)
+  expect_equal(out[rating_coverage == 1, psr], full_dt$psr, tolerance = 0)
+  expect_equal(out[rating_coverage == 1, offense], full_dt$offense, tolerance = 0)
+  expect_equal(out[rating_coverage == 1, defense], full_dt$defense, tolerance = 0)
+
+  # 0%-rated Virtus gets the exact Elo-predicted negative squad metrics, not 0,
+  # and keeps offense + defense == panna.
+  virt <- out[team == "Virtus"]
+  expect_equal(virt$panna, -3.0 + 0.002 * 1430, tolerance = 1e-10)
+  expect_equal(virt$psr, -4.5 + 0.0028 * 1430, tolerance = 1e-10)
+  expect_equal(virt$offense + virt$defense, virt$panna, tolerance = 1e-10)
+  expect_lt(virt$panna, 0)
+
+  # All-zero spmr stays zero (does not turn into NA/NaN or break fallback).
+  expect_true(all(out$spmr == 0))
+
+  # After Tiento, low-coverage clubs track Elo rank (>0.8) and none outranks
+  # the median fully rated club.
+  scored <- e$.compute_tiento(out)
+  low_s <- scored[rating_coverage < 0.25]
+  elo_rk <- data.table::frank(-low_s$elo, ties.method = "min")
+  tiento_rk <- data.table::frank(-low_s$tiento, ties.method = "min")
+  expect_gt(stats::cor(tiento_rk, elo_rk), 0.8)
+  expect_no_error(suppressMessages(e$.validate_domestic_strength(scored, min_squad_n = 5L)))
+})
+
+test_that("partial coverage keeps rated share and uses per-metric coverage columns (panna#503)", {
+  e <- .dts_source_only()
+  elos <- seq(1300, 1700, by = 100)
+  dt <- data.table::data.table(
+    team = c(paste0("F", 1:5), "Half"),
+    league = "ENG",
+    elo = c(elos, 1400),
+    panna = c(-3.0 + 0.002 * elos, 0.10),
+    psr = c(-4.0 + 0.0025 * elos, 0.0),
+    squad_n = 20L, n_rated = c(rep(20L, 5), 10L),
+    rating_coverage = c(rep(1.0, 5), 0.5),
+    cov_panna = c(rep(1.0, 5), 0.5),
+    cov_psr = c(rep(1.0, 5), 0.0)
+  )
+  out <- suppressMessages(e$.fill_unrated_squad_metrics(dt, metrics = c("panna", "psr")))
+  # Half has 50% panna coverage -> keeps 0.10 + 0.5 * (-3.0 + 0.002 * 1400)
+  expect_equal(out[team == "Half", panna], 0.10 + 0.5 * (-0.2), tolerance = 1e-10)
+  # Half has 0% psr coverage -> gets 1.0 * (-4.0 + 0.0025 * 1400) = -0.5
+  expect_equal(out[team == "Half", psr], -0.5, tolerance = 1e-10)
+})
+
+test_that("guard: low-coverage (<25%) club ranking above median fully rated club aborts (panna#503)", {
+  e <- .dts_source_only()
+  good <- data.table::data.table(
+    team = c("Top", "Mid", "Low", "Minnow"),
+    league = c("ENG", "ENG", "ENG", "UECL"),
+    panna = c(1.0, 0.2, -0.5, -0.6),
+    epr = c(1.0, 0.2, -0.5, -0.6),
+    psr = c(1.0, 0.2, -0.5, -0.6),
+    elo = c(1700, 1550, 1400, 1380),
+    tiento = c(1.5, 0.2, -0.8, -1.0),
+    rank_tiento = c(1L, 2L, 3L, 4L),
+    squad_n = c(20L, 20L, 20L, 20L),
+    n_rated = c(20L, 20L, 20L, 0L),
+    rating_coverage = c(1.0, 1.0, 1.0, 0.0)
+  )
+  expect_no_error(suppressMessages(e$.validate_domestic_strength(good, min_squad_n = 5L)))
+
+  # Mutate: Minnow (0% rated) jumps to rank 1, above median fully rated club (rank 2).
+  bad <- data.table::copy(good)
+  bad[team == "Minnow", `:=`(tiento = 2.0, rank_tiento = 1L)]
+  bad[team != "Minnow", rank_tiento := rank_tiento + 1L]
+  expect_error(e$.validate_domestic_strength(bad, min_squad_n = 5L), "low-coverage")
+
+  # Revert passes again.
+  expect_no_error(suppressMessages(e$.validate_domestic_strength(good, min_squad_n = 5L)))
+})
+
+test_that("12d publishes rating_coverage and fills 0%-rated weak club instead of pricing at 0 (panna#503)", {
+  skip_if_not_installed("arrow")
+  local_no_reload()
+  cache_dir <- withr::local_tempdir()
+  opta_dir <- withr::local_tempdir()
+  skills_dir <- withr::local_tempdir()
+  .dts_full_fixture(cache_dir, opta_dir, skills_dir)
+  on.exit(suppressWarnings(rm("publish_files", envir = globalenv())), add = TRUE)
+
+  # Make ratings align with Elo (negative for weaker clubs) and strip all
+  # player ratings for CupOnlyClub so it mimics Virtus (0% rated, low Elo).
+  lu <- as.data.frame(arrow::read_parquet(file.path(opta_dir, "opta_lineups.parquet"), mmap = FALSE))
+  team_panna <- c(TeamA = 0.20, TeamB = 0.05, TeamC = -0.10, NewClub = -0.08,
+                  ScoTeamX = -0.05, ScoTeamY = -0.12, ScoTeamZ = -0.09,
+                  CupOnlyClub2 = -0.06, CupOnlyClub = -0.15)
+  cp_path <- file.path(opta_dir, "career_panna.parquet")
+  cp <- as.data.frame(arrow::read_parquet(cp_path, mmap = FALSE))
+  lu_map <- setNames(lu$team_name, lu$player_id)
+  cp$panna <- unname(team_panna[lu_map[cp$player_id]])
+  cp$panna_offense <- cp$panna * 0.6
+  cp$panna_defense <- cp$panna * 0.4
+  cup_pids <- lu$player_id[lu$team_name == "CupOnlyClub"]
+  cp_drop <- cp[!cp$player_id %in% cup_pids, ]
+  arrow::write_parquet(cp_drop, cp_path)
+
+  psr_path <- file.path(skills_dir, "06_seasonal_ratings.rds")
+  sr <- readRDS(psr_path)
+  sr$seasonal_psr$psr <- unname(team_panna[lu_map[sr$seasonal_psr$player_id]]) * 1.5
+  sr$seasonal_psr <- sr$seasonal_psr[!sr$seasonal_psr$player_id %in% cup_pids, ]
+  saveRDS(sr, psr_path)
+
+  .run_12d(cache_dir, opta_dir, skills_dir)
+  out <- as.data.frame(arrow::read_parquet(file.path(cache_dir, "team_strength.parquet"), mmap = FALSE))
+
+  expect_true("rating_coverage" %in% names(out))
+  expect_equal(out$rating_coverage[out$team == "CupOnlyClub"], 0)
+  expect_true(all(out$rating_coverage[out$team != "CupOnlyClub"] == 1))
+  # Without the #503 fix, CupOnlyClub gets panna = 0 and psr = 0 (higher than
+  # every negative-rated club). With the fix, both are filled negatively from Elo.
+  expect_lt(out$panna[out$team == "CupOnlyClub"], 0)
+  expect_lt(out$psr[out$team == "CupOnlyClub"], 0)
+})

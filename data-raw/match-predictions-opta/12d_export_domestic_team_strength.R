@@ -10,8 +10,9 @@
 #   team_strength.parquet -- one row per team, ALL teams appearing in the
 #   current fixture window (domestic-league clubs AND cup-only clubs from
 #   leagues panna does not scrape, e.g. Champions League opponents), columns:
-#     team, league, panna, offense, defense, epr, psr, elo, tiento, rank_tiento,
-#     squad_n, n_rated, elo_seeded, elo_league_shift, is_domestic_league, build_id
+#     team, league, panna, offense, defense, epr, psr, spmr, elo, tiento,
+#     rank_tiento, squad_n, n_rated, rating_coverage, elo_seeded, seed_method,
+#     elo_league_shift, is_domestic_league, build_id
 #
 # Leagues the predictions pipeline does not model (BEL, MEX, SAU, AUS, MLS,
 # ARG, BRA; panna#280) have no fixtures in 01_fixture_results.rds, so this
@@ -410,6 +411,42 @@ message("\n=== Exporting domestic + cup team strength (Tiento, all clubs) ===\n"
     }
   }
 
+  # panna#503 guard: no low-coverage (<25% rated) club may rank above the
+  # median fully rated club (the failure mode when unrated players count as 0
+  # and push 0%-rated weak clubs above rated weak-league clubs).
+  cov <- if ("rating_coverage" %in% names(dt)) {
+    as.numeric(dt$rating_coverage)
+  } else if ("n_rated" %in% names(dt)) {
+    data.table::fifelse(dt$squad_n > 0L, dt$n_rated / dt$squad_n, 0)
+  } else {
+    NULL
+  }
+  if (!is.null(cov)) {
+    cov[is.na(cov)] <- 0
+    full_idx <- which(cov >= 1 - 1e-9)
+    if (length(full_idx) == 0L) full_idx <- which(cov >= 0.8)
+    low_idx <- which(cov < 0.25)
+    if (length(low_idx) > 0L && length(full_idx) > 0L) {
+      rk <- if ("rank_tiento" %in% names(dt)) {
+        as.numeric(dt$rank_tiento)
+      } else {
+        as.numeric(data.table::frank(-dt$tiento, ties.method = "min"))
+      }
+      med_full_rank <- stats::median(rk[full_idx], na.rm = TRUE)
+      above <- low_idx[rk[low_idx] < med_full_rank]
+      if (length(above) > 0L) {
+        stop(sprintf(paste("domestic_team_strength: %d low-coverage (<25%% rated) club(s) rank",
+                           "above the median fully rated club (rank %.1f): %s -- unrated squad",
+                           "players are likely being priced at 0 (panna#503)."),
+                     length(above), med_full_rank,
+                     paste(sprintf("%s(cov=%.0f%%,rank=%d)", dt$team[above],
+                                   100 * cov[above], as.integer(rk[above])),
+                           collapse = ", ")),
+             call. = FALSE)
+      }
+    }
+  }
+
   message(sprintf("  Guard: squad_n range %d-%d across %d teams",
                   min(dt$squad_n), max(dt$squad_n), nrow(dt)))
   message(sprintf("  Guard: tiento mean=%.3f sd=%.3f", mean(dt$tiento), stats::sd(dt$tiento)))
@@ -480,6 +517,80 @@ message("\n=== Exporting domestic + cup team strength (Tiento, all clubs) ===\n"
   for (i in seq_len(nrow(shift))) {
     dt[league == shift$league[i] & is_domestic_league == TRUE,
        `:=`(elo = elo + shift$delta[i], elo_league_shift = shift$delta[i])]
+  }
+  dt[]
+}
+
+#' Fill the unrated squad share of each metric from an Elo regression (panna#503)
+#'
+#' When `.wsum()` turns unrated players' NA ratings into 0, a club with 0%
+#' rated players (e.g. a minnow in UECL qualifying) gets `panna = 0`, which
+#' outranks rated weak-league clubs whose true squad sums are negative.
+#'
+#' For each metric `m`, fits `lm(I(m / cov) ~ elo)` over high-coverage clubs
+#' (`cov >= min_fit_cov`), then replaces ONLY the unrated share `(1 - cov_m)`
+#' with `(1 - cov_m) * hat_m(elo)`. Fully rated clubs (`cov_m == 1`) have
+#' `1 - cov_m == 0` and are untouched bit-for-bit.
+#'
+#' @param strength data.table with `elo`, metric columns, and `rating_coverage`
+#'   (plus optional per-metric `cov_<metric>` columns, falling back to
+#'   `rating_coverage` or `n_rated / squad_n`).
+#' @param metrics Character vector of squad-sum columns to fill.
+#' @param min_fit_cov Minimum coverage to enter the Elo regression fit pool.
+#' @param min_fit Minimum clubs required in the fit pool; fewer skips filling
+#'   that metric cleanly rather than extrapolating.
+#' @return Copy of `strength` with unrated shares filled and `rating_coverage`
+#'   ensured in `[0, 1]`.
+.fill_unrated_squad_metrics <- function(
+    strength,
+    metrics = c("panna", "offense", "defense", "epr", "psr", "spmr"),
+    min_fit_cov = 0.8,
+    min_fit = 5L) {
+  dt <- data.table::copy(strength)
+  if (!"rating_coverage" %in% names(dt)) {
+    if ("cov_panna" %in% names(dt)) {
+      dt[, rating_coverage := as.numeric(cov_panna)]
+    } else if (all(c("n_rated", "squad_n") %in% names(dt))) {
+      dt[, rating_coverage := data.table::fifelse(squad_n > 0L, n_rated / squad_n, 0)]
+    } else {
+      dt[, rating_coverage := 1]
+    }
+  }
+  dt[, rating_coverage := pmin(pmax(data.table::fifelse(is.na(rating_coverage), 0,
+                                                        as.numeric(rating_coverage)), 0), 1)]
+
+  filled_notes <- character(0)
+  for (m in intersect(metrics, names(dt))) {
+    cov_col <- paste0("cov_", m)
+    cov_m <- if (cov_col %in% names(dt)) as.numeric(dt[[cov_col]]) else dt$rating_coverage
+    cov_m <- pmin(pmax(data.table::fifelse(is.na(cov_m), 0, cov_m), 0), 1)
+
+    vals <- as.numeric(dt[[m]])
+    elos <- as.numeric(dt$elo)
+    need_fill <- is.finite(vals) & is.finite(elos) & (cov_m < 1 - 1e-9)
+    if (!any(need_fill)) next
+
+    fit_idx <- which(cov_m >= min_fit_cov & is.finite(vals) & is.finite(elos))
+    if (length(fit_idx) < min_fit) next
+    y_full <- vals[fit_idx] / cov_m[fit_idx]
+    x_elo <- elos[fit_idx]
+    if (!isTRUE(stats::sd(x_elo) > 0) || !isTRUE(stats::sd(y_full) > 0) ||
+        !any(y_full != 0)) {
+      next
+    }
+
+    fit <- stats::lm(y_full ~ x_elo)
+    b <- stats::coef(fit)
+    if (any(!is.finite(b))) next
+    hat <- b[[1L]] + b[[2L]] * elos[need_fill]
+    vals[need_fill] <- vals[need_fill] + (1 - cov_m[need_fill]) * hat
+    data.table::set(dt, j = m, value = vals)
+    r2 <- stats::cor(y_full, stats::fitted(fit))^2
+    filled_notes <- c(filled_notes, sprintf("%s(n=%d,fit=%d,R2=%.2f)",
+                                            m, sum(need_fill), length(fit_idx), r2))
+  }
+  if (length(filled_notes) > 0L) {
+    message("  Unrated squad fill (panna#503): ", paste(filled_notes, collapse = ", "))
   }
   dt[]
 }
@@ -661,6 +772,10 @@ sq_spmr <- {
 }
 
 .wsum <- function(x, w) sum(w * data.table::fifelse(is.na(x), 0, x))
+.wcov <- function(x, w) {
+  sw <- sum(w, na.rm = TRUE)
+  if (is.na(sw) || sw <= 0) 0 else sum(w[!is.na(x)], na.rm = TRUE) / sw
+}
 
 teams <- team_league$team
 team_ids <- team_league$team_id
@@ -731,7 +846,9 @@ for (i in seq_along(teams)) {
     agg_rows[[i]] <- data.table::data.table(
       team = tm, team_id = tid, panna = NA_real_, offense = NA_real_,
       defense = NA_real_, epr = NA_real_, psr = NA_real_, spmr = NA_real_,
-      squad_n = 0L, n_rated = 0L)
+      squad_n = 0L, n_rated = 0L, rating_coverage = 0,
+      cov_panna = 0, cov_offense = 0, cov_defense = 0,
+      cov_epr = 0, cov_psr = 0, cov_spmr = 0)
     next
   }
   em <- data.table::as.data.table(em)
@@ -743,6 +860,7 @@ for (i in seq_along(teams)) {
     if (!col %in% names(em)) em[[col]] <- NA_real_
 
   w <- em$expected_minutes_norm / 90
+  cov_p <- .wcov(em$panna, w)
   agg_rows[[i]] <- data.table::data.table(
     team = tm,
     team_id = tid,
@@ -753,7 +871,14 @@ for (i in seq_along(teams)) {
     psr     = .wsum(em$psr,     w),
     spmr    = .wsum(em$spmr,    w),
     squad_n = nrow(em),
-    n_rated = sum(!is.na(em$panna))
+    n_rated = sum(!is.na(em$panna)),
+    rating_coverage = cov_p,
+    cov_panna   = cov_p,
+    cov_offense = .wcov(em$offense, w),
+    cov_defense = .wcov(em$defense, w),
+    cov_epr     = .wcov(em$epr,     w),
+    cov_psr     = .wcov(em$psr,     w),
+    cov_spmr    = .wcov(em$spmr,    w)
   )
 }
 agg <- data.table::rbindlist(agg_rows)
@@ -794,7 +919,13 @@ message("  Leagues in team_strength: ",
         paste(sort(unique(strength$league[strength$is_domestic_league])), collapse = ", "),
         " + cups: ", paste(sort(unique(strength$league[!strength$is_domestic_league])), collapse = ", "))
 
-for (m in c("panna", "offense", "defense", "epr", "psr", "spmr", "elo", "elo_league_shift")) {
+# 4c. Fill unrated squad share from Elo over high-coverage clubs (panna#503) ----
+# Runs after .anchor_league_elo() so Elo is on its final anchored scale.
+# Fully rated clubs (cov == 1) are untouched bit-for-bit.
+strength <- .fill_unrated_squad_metrics(strength)
+
+for (m in c("panna", "offense", "defense", "epr", "psr", "spmr", "elo",
+            "elo_league_shift", "rating_coverage")) {
   strength[[m]] <- round(strength[[m]], 4)
 }
 # Published convention: defence positive = good. Since 2026-09-03 this is
@@ -818,8 +949,8 @@ strength[, build_id := .build_id_val]
 # seed on the blog side.
 strength <- strength[, .(
   team, league, panna, offense, defense, epr, psr, spmr, elo,
-  tiento, rank_tiento, squad_n, n_rated, elo_seeded, seed_method,
-  elo_league_shift, is_domestic_league, build_id)]
+  tiento, rank_tiento, squad_n, n_rated, rating_coverage, elo_seeded,
+  seed_method, elo_league_shift, is_domestic_league, build_id)]
 data.table::setorder(strength, -tiento)
 
 out_path <- file.path(cache_dir, "team_strength.parquet")
