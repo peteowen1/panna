@@ -297,9 +297,11 @@ fit_ridge_poisson_strength <- function(matches,
 #' @param var_h,var_a Epistemic variance vectors on `log_lam_h` and `log_lam_a`.
 #' @param rho_dc Dixon-Coles correlation parameter (typically `-0.08` to `-0.14`;
 #'   negative increases 0-0 and 1-1 draw mass).
-#' @param sigma_form Match-day correlated form SD on log-goal scale (default `0.15`).
-#' @param rho_form Correlation between home and away match-day shocks (negative
-#'   when a good day for Home raises Home xG and lowers Away xG, default `-0.45`).
+#' @param sigma_form Match-day correlated form SD on log-goal scale (default `0.0`,
+#'   pure Dixon-Coles; verified vs Pinnacle closing 1X2 across 10 Euro leagues
+#'   `n = 5,137`: `t = -28.67` KL, `t = -7.49` 1X2 LL, `t = -1.97` O/U 2.5 LL,
+#'   `t = -1.84` BTTS LL vs `(0.15, -0.45)`).
+#' @param rho_form Correlation between home and away match-day shocks (default `0.0`).
 #' @param max_goals Truncation goal grid (default `8L`).
 #' @param mean_preserve Logical (default `TRUE`). When `TRUE`, applies the
 #'   exact Jensen correction `-0.5 * (var + sigma_form^2)` inside the
@@ -314,8 +316,8 @@ dixon_coles_probs_gh <- function(log_lam_h,
                                  var_h = 0,
                                  var_a = 0,
                                  rho_dc = -0.10,
-                                 sigma_form = 0.15,
-                                 rho_form = -0.45,
+                                 sigma_form = 0.0,
+                                 rho_form = 0.0,
                                  max_goals = 8L,
                                  mean_preserve = TRUE) {
   n <- length(log_lam_h)
@@ -405,26 +407,37 @@ dixon_coles_probs_gh <- function(log_lam_h,
   exp_hg <- numeric(n); exp_ag <- numeric(n)
 
   # Mean-preserving Jensen shift: E[exp(log_lam + eps - 0.5 * s)] == exp(log_lam)
-  mu_h <- if (isTRUE(mean_preserve)) log_lam_h - 0.5 * s11 else log_lam_h
-  mu_a <- if (isTRUE(mean_preserve)) log_lam_a - 0.5 * s22 else log_lam_a
+  no_gh <- all(var_h <= 0) && all(var_a <= 0) && sf2 <= 1e-12
+  if (no_gh) {
+    lh_0 <- exp(log_lam_h)
+    la_0 <- exp(log_lam_a)
+    dc0 <- eval_dc_vec(lh_0, la_0)
+    pH <- dc0$pH; pD <- dc0$pD; pA <- dc0$pA
+    pO25 <- dc0$pO25; pBTTS <- dc0$pBTTS
+    pH2 <- dc0$pH2; pA2 <- dc0$pA2
+    exp_hg <- lh_0; exp_ag <- la_0
+  } else {
+    mu_h <- if (isTRUE(mean_preserve)) log_lam_h - 0.5 * s11 else log_lam_h
+    mu_a <- if (isTRUE(mean_preserve)) log_lam_a - 0.5 * s22 else log_lam_a
 
-  for (ia in seq_along(gh$z)) {
-    za <- gh$z[ia]; wa <- gh$w[ia]
-    lh_k <- exp(mu_h + l11 * za)
-    for (ib in seq_along(gh$z)) {
-      zb <- gh$z[ib]; wb <- gh$w[ib]
-      w_ab <- wa * wb
-      la_k <- exp(mu_a + l21 * za + l22 * zb)
-      dc <- eval_dc_vec(lh_k, la_k)
-      pH <- pH + w_ab * dc$pH
-      pD <- pD + w_ab * dc$pD
-      pA <- pA + w_ab * dc$pA
-      pO25 <- pO25 + w_ab * dc$pO25
-      pBTTS <- pBTTS + w_ab * dc$pBTTS
-      pH2 <- pH2 + w_ab * dc$pH2
-      pA2 <- pA2 + w_ab * dc$pA2
-      exp_hg <- exp_hg + w_ab * lh_k
-      exp_ag <- exp_ag + w_ab * la_k
+    for (ia in seq_along(gh$z)) {
+      za <- gh$z[ia]; wa <- gh$w[ia]
+      lh_k <- exp(mu_h + l11 * za)
+      for (ib in seq_along(gh$z)) {
+        zb <- gh$z[ib]; wb <- gh$w[ib]
+        w_ab <- wa * wb
+        la_k <- exp(mu_a + l21 * za + l22 * zb)
+        dc <- eval_dc_vec(lh_k, la_k)
+        pH <- pH + w_ab * dc$pH
+        pD <- pD + w_ab * dc$pD
+        pA <- pA + w_ab * dc$pA
+        pO25 <- pO25 + w_ab * dc$pO25
+        pBTTS <- pBTTS + w_ab * dc$pBTTS
+        pH2 <- pH2 + w_ab * dc$pH2
+        pA2 <- pA2 + w_ab * dc$pA2
+        exp_hg <- exp_hg + w_ab * lh_k
+        exp_ag <- exp_ag + w_ab * la_k
+      }
     }
   }
 
