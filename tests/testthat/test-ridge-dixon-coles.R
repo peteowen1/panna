@@ -53,6 +53,18 @@ test_that("dixon_coles_probs_gh probabilities sum to 1 and preserve home/away sy
                     p1$prob_ah_h_p05 <= p1$prob_ah_h_p15 + 1e-9))
 })
 
+test_that("dixon_coles_probs_gh is mean-preserving under high epistemic variance", {
+  # Newly promoted club scenario: var_h = 0.30, var_a = 0.30 previously inflated E[G] by ~+17%
+  p_mp <- dixon_coles_probs_gh(log(1.5), log(1.2), var_h = 0.30, var_a = 0.30, sigma_form = 0.15)
+  expect_equal(p_mp$exp_hg, 1.5, tolerance = 5e-3)
+  expect_equal(p_mp$exp_ag, 1.2, tolerance = 5e-3)
+  # Legacy mean_preserve = FALSE remains available and exhibits Jensen inflation
+  p_raw <- dixon_coles_probs_gh(log(1.5), log(1.2), var_h = 0.30, var_a = 0.30, sigma_form = 0.15,
+                                mean_preserve = FALSE)
+  expect_true(p_raw$exp_hg > 1.5 * exp(0.5 * 0.30))
+  expect_true(p_raw$exp_ag > 1.2 * exp(0.5 * 0.30))
+})
+
 test_that("compute_player_rating_priors is strictly causal, centered, and preserves EPR/OSR/DSR signs", {
   m <- data.frame(
     match_date = as.Date(c("2025-08-10", "2025-08-10", "2025-08-17", "2025-08-17", "2025-09-01")),
