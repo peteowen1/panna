@@ -63,6 +63,13 @@ test_that("dixon_coles_probs_gh is mean-preserving under high epistemic variance
                                 mean_preserve = FALSE)
   expect_true(p_raw$exp_hg > 1.5 * exp(0.5 * 0.30))
   expect_true(p_raw$exp_ag > 1.2 * exp(0.5 * 0.30))
+  # Fast pure-DC path (default sigma_form=0, rho_form=0, var=0) matches GH with tiny variance
+  p_fast <- dixon_coles_probs_gh(log(1.6), log(1.1))
+  p_gh0 <- dixon_coles_probs_gh(log(1.6), log(1.1), var_h = 1e-8, var_a = 1e-8, sigma_form = 0, rho_form = 0)
+  expect_equal(p_fast$prob_H, p_gh0$prob_H, tolerance = 1e-5)
+  expect_equal(p_fast$prob_over25, p_gh0$prob_over25, tolerance = 1e-5)
+  expect_equal(p_fast$prob_btts, p_gh0$prob_btts, tolerance = 1e-5)
+  expect_equal(p_fast$exp_hg, 1.6, tolerance = 1e-12)
 })
 
 test_that("compute_player_rating_priors is strictly causal, centered, and preserves EPR/OSR/DSR signs", {
