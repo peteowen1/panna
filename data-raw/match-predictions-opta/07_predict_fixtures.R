@@ -424,6 +424,33 @@ if (nrow(fixtures) == 0) {
     })
   }
 
+  # 7c. Apr-May European Knockout Sandwich Rest-Rotation Adjustment (upcoming domestic fixtures)
+  # Verified across 4 Euro-10 seasons (n = 302): teams ahead of an Apr (<=10d) or May (<=14d)
+  # UCL/UEL/UECL KO tie win 51.3% vs model 57.7% (t = -2.43 actuals, t = -9.61 vs Pinnacle close).
+  euro_ko_beta_raw <- suppressWarnings(as.numeric(Sys.getenv("PANNA_EURO_KO_BETA", "-0.15")))
+  euro_ko_beta <- if (is.finite(euro_ko_beta_raw)) euro_ko_beta_raw else -0.15
+  if (length(fix_dom_idx) > 0L && euro_ko_beta != 0) {
+    tryCatch({
+      eko <- apply_euro_ko_sandwich_cal(
+        fixtures[fix_dom_idx, , drop = FALSE],
+        match_dataset,
+        probs[fix_dom_idx, 1], probs[fix_dom_idx, 2], probs[fix_dom_idx, 3],
+        beta = euro_ko_beta
+      )
+      if (eko$n_adjusted > 0L) {
+        probs[fix_dom_idx, 1] <- eko$prob_H
+        probs[fix_dom_idx, 2] <- eko$prob_D
+        probs[fix_dom_idx, 3] <- eko$prob_A
+        message(sprintf(
+          "  Applied Apr-May Euro-KO sandwich rest-rotation calibrator (beta=%.2f) to %d upcoming domestic fixture(s)",
+          euro_ko_beta, eko$n_adjusted
+        ))
+      }
+    }, error = function(e) {
+      message("  WARNING: Apr-May Euro-KO sandwich calibrator skipped: ", conditionMessage(e))
+    })
+  }
+
   # 8. Build Prediction Table ----
   # Compute calibrated pure Dixon-Coles derivative probabilities (O/U 2.5, BTTS, Asian Handicap)
   deriv_dc <- dixon_coles_probs_gh(

@@ -101,6 +101,31 @@ test_that("add_match_lookahead_features flags upcoming European cup sandwiches s
   expect_equal(mir$next_cup4_diff, -out$next_cup4_diff)
 })
 
+test_that("apply_euro_ko_sandwich_cal adjusts Apr (<=10d) and May (<=14d) domestic Euro-KO ties symmetrically", {
+  sched <- data.frame(
+    match_date = as.Date(c("2026-04-11", "2026-04-18", "2026-05-11", "2026-05-21", "2026-10-18", "2026-10-21")),
+    league     = c("ENG", "UCL", "ENG", "UEL", "ENG", "UCL"),
+    home_team  = c("Arsenal", "Arsenal", "Spurs", "Spurs", "Arsenal", "Arsenal"),
+    away_team  = c("Everton", "Bayern", "Palace", "Man Utd", "Everton", "Bayern"),
+    stringsAsFactors = FALSE
+  )
+  fx <- sched[c(1, 3, 5), ]
+  pH <- c(0.55, 0.55, 0.55); pD <- c(0.25, 0.25, 0.25); pA <- c(0.20, 0.20, 0.20)
+  out <- apply_euro_ko_sandwich_cal(fx, sched, pH, pD, pA, beta = -0.15)
+  expect_equal(out$cup_ko_diff, c(1L, 1L, 0L))
+  expect_equal(out$n_adjusted, 2L)
+  expect_lt(out$prob_H[1], 0.55)
+  expect_lt(out$prob_H[2], 0.55)
+  expect_equal(out$prob_H[3], 0.55, tolerance = 1e-12)
+  expect_equal(out$prob_H + out$prob_D + out$prob_A, c(1, 1, 1), tolerance = 1e-12)
+  # Exact orientation symmetry
+  fx_m <- fx; fx_m$home_team <- fx$away_team; fx_m$away_team <- fx$home_team
+  out_m <- apply_euro_ko_sandwich_cal(fx_m, sched, pA, pD, pH, beta = -0.15)
+  expect_equal(out_m$prob_A, out$prob_H, tolerance = 1e-12)
+  expect_equal(out_m$prob_H, out$prob_A, tolerance = 1e-12)
+  expect_equal(out_m$cup_ko_diff, -out$cup_ko_diff)
+})
+
 test_that("fill_predicted_xi_for_fixtures backfills Lag-1 XI causally without overwriting confirmed lineups", {
   df <- data.frame(
     match_id = c("m1", "m2", "m3", "m4"),
