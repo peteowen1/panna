@@ -300,19 +300,46 @@ aggregate_shootout_wpa <- function(kicks_all, lineups = NULL,
     def <- saves[, .(keeper_wpa = sum(keeper_wpa)), by = .(match_id, kicker_team = team_id)]
     if (!is.null(lineups)) {
       lu <- data.table::as.data.table(lineups)
-      gks <- lu[position == "Goalkeeper",
-                .(player_id, player_name, minutes_played), by = .(match_id, team_id)]
-      # one keeper per (match, team): the one who played the most minutes
-      data.table::setorder(gks, match_id, team_id, -minutes_played)
-      gks <- gks[, .SD[1], by = .(match_id, team_id)]
-      # join: defending team in match -> its keeper
-      def <- merge(def, gks, by.x = c("match_id", "kicker_team"),
-                   by.y = c("match_id", "team_id"),
-                   all.x = TRUE)
+      num_v <- function(v) suppressWarnings(as.numeric(v))
+      if (!"minutes_played" %in% names(lu)) lu[, minutes_played := NA_real_]
+      if (!"sub_off_minute" %in% names(lu)) lu[, sub_off_minute := NA_real_]
+      if (!"sub_on_minute" %in% names(lu)) lu[, sub_on_minute := NA_real_]
+      # Prefer the goalkeeper still on the pitch at 120' (not subbed off).
+      # If the starting GK was subbed off (e.g. a 119' shootout specialist
+      # listed as position == "Substitute" in Opta), resolve the substitute
+      # who came on at the GK's sub_off_minute (mirroring epv_net_goals.R).
+      gk_rows <- lu[position == "Goalkeeper" & !(num_v(minutes_played) %in% 0),
+                    .(player_id = as.character(player_id),
+                      player_name = as.character(player_name),
+                      mins = num_v(minutes_played),
+                      off_min = num_v(sub_off_minute),
+                      on_min = num_v(sub_on_minute)),
+                    by = .(match_id, team_id)]
+      gk_rows[!(off_min > 0), off_min := NA_real_]
+      gk_rows[, still_on := is.na(off_min)]
+      # Within each (match, team): prefer still_on == TRUE, then latest sub_on,
+      # then most minutes_played.
+      data.table::setorder(gk_rows, match_id, team_id, -still_on, -on_min, -mins, na.last = TRUE)
+      gks <- gk_rows[, .SD[1], by = .(match_id, team_id)]
+
+      # If the selected GK row was subbed off (no Goalkeeper stayed on), look up
+      # the unique substitute who entered at that exact minute.
+      subbed <- gks[!still_on & !is.na(off_min), .(match_id, team_id, off_min)]
+      if (nrow(subbed) > 0) {
+        subs <- lu[, .(match_id, team_id,
+                       sub_id = as.character(player_id),
+                       sub_name = as.character(player_name),
+                       sub_on = num_v(sub_on_minute))][sub_on > 0]
+        matched <- merge(subbed, subs, by = c("match_id", "team_id"), allow.cartesian = TRUE)[sub_on == off_min]
+        matched <- matched[, if (.N == 1L) .(sub_id = sub_id, sub_name = sub_name), by = .(match_id, team_id)]
+        if (nrow(matched) > 0) {
+          gks <- merge(gks, matched, by = c("match_id", "team_id"), all.x = TRUE)
+          gks[!still_on & !is.na(sub_id), `:=`(player_id = sub_id, player_name = sub_name)]
+          gks[, c("sub_id", "sub_name") := NULL]
+        }
+      }
+
       # NB: kicker_team is the TAKER's team; the keeper is the OTHER team's GK.
-      # Re-resolve: we need the keeper of the team that did NOT kick. Build a
-      # per-match team->gk map and pick the non-kicking team.
-      def[, player_id := NULL][, player_name := NULL][, minutes_played := NULL]
       teams_per_match <- gks[, .(match_id, team_id, player_id, player_name)]
       def <- merge(def, teams_per_match, by = "match_id", allow.cartesian = TRUE)
       def <- def[team_id != kicker_team]   # keeper's team != taker's team

@@ -195,6 +195,42 @@ test_that("aggregate_shootout_wpa resolves keeper saves to the GK via lineups", 
   expect_equal(a2$keeper_wpa, 0, tolerance = 1e-12)
 })
 
+test_that("aggregate_shootout_wpa credits 119' shootout-specialist sub GK instead of subbed-off starter", {
+  kicks <- data.frame(
+    match_id = rep("m_sub", 3),
+    team_id = c("A", "B", "A"),
+    player_id = c("takerA1", "takerB1", "takerA2"),
+    player_name = c("Taker A1", "Taker B1", "Taker A2"),
+    scored = c(1L, 1L, 0L),
+    type_id = c(16L, 16L, 15L),
+    minute = c(120L, 120L, 121L), second = c(0L, 10L, 0L),
+    stringsAsFactors = FALSE
+  )
+  # Case 1: Sub GK labelled "Substitute" (Opta convention) came on at 119' for starter
+  lineups <- data.frame(
+    match_id = rep("m_sub", 5),
+    team_id = c("A", "A", "B", "B", "B"),
+    player_id = c("takerA1", "gkA", "takerB1", "gkB_starter", "gkB_krul"),
+    player_name = c("Taker A1", "Keeper A", "Taker B1", "Starter B", "Tim Krul"),
+    position = c("Striker", "Goalkeeper", "Striker", "Goalkeeper", "Substitute"),
+    minutes_played = c(120, 120, 120, 119, 1),
+    sub_off_minute = c(NA, NA, NA, 119, NA),
+    sub_on_minute = c(NA, NA, NA, NA, 119),
+    stringsAsFactors = FALSE
+  )
+  agg <- aggregate_shootout_wpa(kicks, lineups)
+  expect_equal(nrow(agg[player_id == "gkB_krul"]), 1L)
+  expect_gt(agg[player_id == "gkB_krul"]$keeper_wpa, 0)
+  expect_equal(nrow(agg[player_id == "gkB_starter"]), 0L)
+
+  # Case 2: Both GKs labelled "Goalkeeper", starter subbed off at 119'
+  lineups2 <- lineups
+  lineups2$position[5] <- "Goalkeeper"
+  agg2 <- aggregate_shootout_wpa(kicks, lineups2)
+  expect_gt(agg2[player_id == "gkB_krul"]$keeper_wpa, 0)
+  expect_equal(nrow(agg2[player_id == "gkB_starter"]), 0L)
+})
+
 test_that("aggregate_shootout_wpa drops blank player_id kicks", {
   kicks <- data.frame(
     match_id = c("m1","m1"), team_id = c("A","B"),
