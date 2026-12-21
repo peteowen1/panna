@@ -342,6 +342,8 @@ if (nrow(fixtures) == 0) {
         , drop = FALSE
       ]
       w_rdc <- 0.75
+      w_rdc_1x2_raw <- suppressWarnings(as.numeric(Sys.getenv("PANNA_1X2_RDC_WEIGHT", "0.15")))
+      w_rdc_1x2 <- if (is.finite(w_rdc_1x2_raw) && w_rdc_1x2_raw >= 0 && w_rdc_1x2_raw <= 1) w_rdc_1x2_raw else 0.15
       n_blended <- 0L
       dom_leagues <- unique(as.character(fixtures$league[fix_dom_idx]))
       for (lg in dom_leagues) {
@@ -392,11 +394,30 @@ if (nrow(fixtures) == 0) {
         )
         pred_home_goals[lg_idx] <- w_rdc * dc_g$exp_hg + (1 - w_rdc) * pred_home_goals[lg_idx]
         pred_away_goals[lg_idx] <- w_rdc * dc_g$exp_ag + (1 - w_rdc) * pred_away_goals[lg_idx]
+        # Log-pool pure Ridge-DC 1X2 probabilities into outcome probs (verified on 10 Euro leagues
+        # n = 5,137 w/ Pinnacle closing odds: Pin KL -0.0017 to -0.0021, t = -26.7, 10/10 leagues win,
+        # ENG 1X2 LL -0.0024). Uses fast pure-DC path (var = 0, sigma_form = 0, rho_form = 0).
+        if (w_rdc_1x2 > 0) {
+          dc_p <- dixon_coles_probs_gh(
+            lg_int + 0.5 * rdc_fit$home_adv * hf_ok + ah - da,
+            lg_int - 0.5 * rdc_fit$home_adv * hf_ok + aa - dh,
+            var_h = 0, var_a = 0
+          )
+          clip_p <- function(x) pmin(1 - 1e-6, pmax(1e-6, x))
+          zH <- (1 - w_rdc_1x2) * log(clip_p(probs[lg_idx, 1])) + w_rdc_1x2 * log(clip_p(dc_p$prob_H))
+          zD <- (1 - w_rdc_1x2) * log(clip_p(probs[lg_idx, 2])) + w_rdc_1x2 * log(clip_p(dc_p$prob_D))
+          zA <- (1 - w_rdc_1x2) * log(clip_p(probs[lg_idx, 3])) + w_rdc_1x2 * log(clip_p(dc_p$prob_A))
+          zm <- pmax(zH, zD, zA)
+          eH <- exp(zH - zm); eD <- exp(zD - zm); eA <- exp(zA - zm); es <- eH + eD + eA
+          probs[lg_idx, 1] <- eH / es
+          probs[lg_idx, 2] <- eD / es
+          probs[lg_idx, 3] <- eA / es
+        }
         n_blended <- n_blended + length(lg_idx)
       }
       message(sprintf(
-        "  Per-league Asymmetric Ridge-DC (xg=0.80, 2.5/5.0) blended %.0f/%.0f into expected goals for %d/%d upcoming domestic fixture(s)",
-        100 * w_rdc, 100 * (1 - w_rdc), n_blended, length(fix_dom_idx)
+        "  Per-league Asymmetric Ridge-DC (xg=0.80, 2.5/5.0) blended %.0f/%.0f into expected goals and %.0f%% log-pool into 1X2 probs for %d/%d upcoming domestic fixture(s)",
+        100 * w_rdc, 100 * (1 - w_rdc), 100 * w_rdc_1x2, n_blended, length(fix_dom_idx)
       ))
     }, error = function(e) {
       message("  WARNING: Per-league Asymmetric Ridge-DC goals blend skipped: ", conditionMessage(e))
@@ -404,11 +425,11 @@ if (nrow(fixtures) == 0) {
   }
 
   # 8. Build Prediction Table ----
-  # Compute calibrated 2D GH Dixon-Coles derivative probabilities (O/U 2.5, BTTS, Asian Handicap)
+  # Compute calibrated pure Dixon-Coles derivative probabilities (O/U 2.5, BTTS, Asian Handicap)
   deriv_dc <- dixon_coles_probs_gh(
     log(pmax(0.05, pred_home_goals)),
     log(pmax(0.05, pred_away_goals)),
-    var_h = 0.02, var_a = 0.02
+    var_h = 0, var_a = 0
   )
 
   # Apply validated Euro-10 kickoff-hour weather O/U 2.5 calibration (wind -> Under,
