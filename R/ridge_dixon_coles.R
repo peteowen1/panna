@@ -301,6 +301,11 @@ fit_ridge_poisson_strength <- function(matches,
 #' @param rho_form Correlation between home and away match-day shocks (negative
 #'   when a good day for Home raises Home xG and lowers Away xG, default `-0.45`).
 #' @param max_goals Truncation goal grid (default `8L`).
+#' @param mean_preserve Logical (default `TRUE`). When `TRUE`, applies the
+#'   exact Jensen correction `-0.5 * (var + sigma_form^2)` inside the
+#'   log-rate exponent so `E[exp(log_lam + eps)] == exp(log_lam)` instead of
+#'   inflating expected goals upward by `exp(0.5 * s)` (especially on high-variance
+#'   promoted clubs). Set `FALSE` only to reproduce legacy uncentered behavior.
 #' @return A data.frame with `prob_H`, `prob_D`, `prob_A`, `exp_hg`, `exp_ag`,
 #'   `prob_over25`, `prob_btts`.
 #' @export
@@ -311,7 +316,8 @@ dixon_coles_probs_gh <- function(log_lam_h,
                                  rho_dc = -0.10,
                                  sigma_form = 0.15,
                                  rho_form = -0.45,
-                                 max_goals = 8L) {
+                                 max_goals = 8L,
+                                 mean_preserve = TRUE) {
   n <- length(log_lam_h)
   if (length(var_h) == 1L) var_h <- rep(var_h, n)
   if (length(var_a) == 1L) var_a <- rep(var_a, n)
@@ -398,13 +404,17 @@ dixon_coles_probs_gh <- function(log_lam_h,
   pH2 <- numeric(n); pA2 <- numeric(n)
   exp_hg <- numeric(n); exp_ag <- numeric(n)
 
+  # Mean-preserving Jensen shift: E[exp(log_lam + eps - 0.5 * s)] == exp(log_lam)
+  mu_h <- if (isTRUE(mean_preserve)) log_lam_h - 0.5 * s11 else log_lam_h
+  mu_a <- if (isTRUE(mean_preserve)) log_lam_a - 0.5 * s22 else log_lam_a
+
   for (ia in seq_along(gh$z)) {
     za <- gh$z[ia]; wa <- gh$w[ia]
-    lh_k <- exp(log_lam_h + l11 * za)
+    lh_k <- exp(mu_h + l11 * za)
     for (ib in seq_along(gh$z)) {
       zb <- gh$z[ib]; wb <- gh$w[ib]
       w_ab <- wa * wb
-      la_k <- exp(log_lam_a + l21 * za + l22 * zb)
+      la_k <- exp(mu_a + l21 * za + l22 * zb)
       dc <- eval_dc_vec(lh_k, la_k)
       pH <- pH + w_ab * dc$pH
       pD <- pD + w_ab * dc$pD
