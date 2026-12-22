@@ -1,132 +1,55 @@
-# CLAUDE.md — panna R Package
+# CLAUDE.md: panna R package
 
-Player rating system for football using RAPM + SPM methodology. This is the primary development workspace in the pannaverse ecosystem.
+Football player ratings (RAPM + SPM); the main development workspace of the pannaverse. **Opta data only**: FBref/Understat code was removed (2026-06; scrapers 2026-07-14), git history is the archive.
 
-**Active data source: Opta only.** The FBref/Understat archival sweep is complete (2026-06 code removal; 2026-07-14 scraper scripts deleted). Their R sources, loaders, and the `player-ratings-fbref/` pipeline were removed from this package, and the disabled scraper code in `pannadata/scripts/{fbref,understat}/` was also removed — git history is the archive.
+## Development
 
-## Development Commands
+Standard `devtools::load_all()` / `check()` / `document()`; `devtools::test(filter = "rapm")` targets one test file; `pkgdown::build_site()` builds the docs site. Run R from `panna/` (or `devtools::load_all("panna")` from the pannaverse root). Pipelines must be run from `panna/` too (relative cache paths: see the parent `CLAUDE.md`).
 
-Standard `devtools::load_all()` / `check()` / `document()` workflow, plus `devtools::test(filter = "rapm")` to target a single test file and `pkgdown::build_site()` for the docs site.
+## Pipelines (`data-raw/`)
 
-**Working directory**: Always `cd panna` before running R commands, or use `devtools::load_all("panna")` from pannaverse root.
+Numbered scripts run sequentially from a `run_*.R` entry point; later pipelines depend on earlier ones: EPV/xMetrics (`epv/`, uses `pannamodels`) -> Opta RAPM/SPM (`player-ratings-opta/run_pipeline_opta.R`) -> Skills (`estimated-skills/run_skills_pipeline.R`, reads `cache-opta/07_seasonal_ratings.rds`) -> Predictions (`match-predictions-opta/run_predictions_opta.R`, reads `cache-skills/06_seasonal_ratings.rds`). Blog export (steps 10b/10c) and the WC 2026 sim (step 11, needs hand-curated `wc2026_groups.rds`) are opt-in steps of the predictions pipeline. Shared helpers: `data-raw/pipeline_utils.R`. Caches (`data-raw/cache*/`) are gitignored; `data-raw/debug/keep/` holds saved scripts.
 
-## Architecture
+Rating structure: per-game EPV (-> EPR, decay-weighted) and WPA, per-game PSV/OSV/DSV from box-score stats, and PSR/OSR/DSR from smoothed stat skills; `piero_value` blends them 50/50 (`PANNA_EPR_WEIGHT`, `PANNA_PSR_WEIGHT` in `constants.R`).
 
-### Pipelines (data-raw/)
+- Production EPR is `calculate_epr_regression()`: weighted ridge with player + league-season fixed effects and an `opp_def_rating` control, so inputs need `opp_def_rating` joined from `cache-opta/team_season_strength.parquet`. The player coefficient IS the EPR. `calculate_epr()` and its `constants.R` defaults are legacy; production decay and prior live in `data-raw/match-predictions-opta/build_epr_weekly.R` (decay 900 days for the default `epv` source, 433 for `net_goals`; chosen by held-out MSE, nearly irrelevant for prediction).
 
-Run order matters — later pipelines depend on earlier ones.
+## Key conventions
 
-| Pipeline | Directory | Entry Point | Depends On |
-|----------|-----------|-------------|------------|
-| **EPV/xMetrics** | `epv/` | `03_calculate_player_xmetrics.R` | Pre-trained models via `pannamodels::load_panna_model()` |
-| **Opta RAPM/SPM** ⭐ | `player-ratings-opta/` | `run_pipeline_opta.R` | xMetrics output |
-| **Skills** | `estimated-skills/` | `run_skills_pipeline.R` | Opta RAPM output (cache-opta/) |
-| **Predictions** | `match-predictions-opta/` | `run_predictions_opta.R` | Opta RAPM + Skills output |
-| **Blog Export** | `match-predictions-opta/` | Steps 10b + 10c (opt-in) | EPV/WPA/PSV models + match events |
-| **WC 2026 Sim** | `match-predictions-opta/` | Step 11 (opt-in) `11_simulate_wc2026.R` | 07_predictions + hand-curated `wc2026_groups.rds`. Outputs BT ratings, champion probs, group expectations |
-
-**Pipeline scripts are numbered** (01, 02, ...) and run sequentially within each pipeline. The `run_*.R` entry points source them in order. Shared pipeline infrastructure lives in `data-raw/pipeline_utils.R` (`run_step()`, `check_critical_step()`, `print_pipeline_summary()`, `clear_cache_files()`).
-
-### Cache Directories (all gitignored)
-
-| Directory | Contents | Shared With |
-|-----------|----------|-------------|
-| `data-raw/cache/` | SPADL conversions, EPV intermediate | EPV pipeline |
-| `data-raw/cache-opta/` | Opta RAPM steps 01-09 output | Skills pipeline reads `07_seasonal_ratings.rds` |
-| `data-raw/cache-skills/` | Skills pipeline steps 01-08 | Predictions reads `06_seasonal_ratings.rds` |
-| `data-raw/cache-predictions-opta/` | Prediction model intermediates | Blog data export |
-| `data-raw/debug/` | Temporary debug scripts | `debug/keep/` for saved scripts |
-
-### Value Metrics Architecture
-
-Two-path rating system (mirrors torpverse TORP pattern):
-
-```
-SPADL actions → EPV credits → per-game EPV → EPR (decay-weighted) ──┐
-                     └→ WP model → WPA → per-game WPA               ├→ piero_value (50/50 blend)
-Box-score stats → PSV/OSV/DSV (per-game via glmnet coefficients)     │
-Stat ratings → PSR/OSR/DSR (smoothed skills via glmnet) ────────────┘
-     └→ Multi-target RAPM (xG, EPV, WPA, PSV as response variables)
-          └→ Match predictions (team-aggregated value metrics)
-```
-
-**Key functions:**
-- `aggregate_player_game_epv()` — Per-game EPV with offensive/defensive decomposition
-- `calculate_psv()` / `calculate_psv_components()` — Per-game stat value, `osv + dsv = psv`
-- `create_wp_features()` → `train_wp_model()` → `add_wp_vars()` — WPA pipeline (draw = 0.5)
-- `assign_wpa_credit()` → `aggregate_player_game_wpa()` — WPA credit split and per-game aggregation
-- `calculate_epr()` / `calculate_epr_batch()` — Legacy: Bayesian-shrunk EPV ratings with decay
-- `calculate_epr_regression()` / `optimize_epr_decay()` — Production: weighted ridge with player + league-season FE + opp_def_rating control. Inputs require `opp_def_rating` column joined from `cache-opta/team_season_strength.parquet`. β_player IS the EPR. Decay parameter near-irrelevant for prediction (chosen 900 days via held-out MSE)
-- `build_player_game_ratings()` — Merges EPV + WPA + PSV → `piero_value`
-- `add_value_metrics_to_splints()` — Joins per-game values to RAPM splints for multi-target
-- `fit_spm_opta_target()` — SPM with custom target column (for multi-target RAPM)
-
-**Constants** (`constants.R`): `PANNA_EPR_WEIGHT = 0.5`, `PANNA_PSR_WEIGHT = 0.5`
-**EPR defaults** (`constants.R`, legacy `calculate_epr()` only): `EPR_DECAY_OFFENSIVE = 400`, `EPR_PRIOR_GAMES = 10.2`. **Production EPR** (`data-raw/match-predictions-opta/build_epr_weekly.R`): `DECAY <- if (EPR_SOURCE == "net_goals") 433L else 900L` (900 for the default legacy `epv` source, 433 for `net_goals`), `PRIOR_STRENGTH <- 5`
-**WPA defaults** (`wp_credit.R`): `WPA_ACTOR_SHARE = 0.5`, `WP_DRAW_VALUE = 0.5`
-
-## Key Conventions
-
-- **`source = "remote"` default**: All `load_opta_*()` and `player_opta_*()` functions default to downloading from GitHub Releases. Pass `source = "local"` for local data.
-- **Player IDs**: Opta pipeline uses real alphanumeric Opta IDs (e.g., `5ilkkfbsss0bxd6ttdlqg0uz9`) throughout. FBref uses FBref player IDs.
-- **Config override pattern**: `run_pipeline_opta.R` uses `if (!exists(...))` so test scripts can set variables before sourcing.
-- **Tournament seasons**: Use "YYYY Country" format (e.g., "2018 Russia"), not "YYYY-YYYY".
-- **Season subsetting: ALWAYS select by `extract_season_end_year()`, never by exact `"YYYY-YYYY"` string match.** Three label formats share one end year: "2025-2026" (European), "2026" (calendar-year leagues — MLS/Argentina/Brazil), "2026 Canada-Mexico-USA" (tournaments). The exact-match-then-fallback-if-empty pattern is a trap: the European labels always match, so the fallback never fires and calendar-league rows are silently dropped. This exact bug excluded MLS/ARG/BRA from every season's SPM build until 2026-06-12 (`07_seasonal_ratings.R`, the blog's 25% missing-SPM gap).
-- **Position taxonomy**: Prefer the 16-role classification (GK/CB/LB/RB/LWB/RWB/DM/CM/LM/RM/CAM/LW/RW/CF/LF/RF) over the legacy 4-bucket GK/DEF/MID/FWD when adding features, aggregations, or display labels. Canonical mapper: `classify_role(position, position_side)` in `R/minutes_model.R`. Empirical 10+ min spread between roles inside the same broad bucket (e.g. CB averages 87 min, LB 86, AM 80, ST-Right 77). Refactor old broad-bucket usage opportunistically.
+- `source = "remote"` is the default for all `load_opta_*()` / `player_opta_*()`: they download from GitHub Releases. Pass `source = "local"` for local data.
+- `run_pipeline_opta.R` uses `if (!exists(...))` for config, so test scripts can set variables before sourcing.
+- Tournament seasons use "YYYY Country" (e.g. "2018 Russia"), not "YYYY-YYYY".
+- **Select seasons by `extract_season_end_year()`, never by exact `"YYYY-YYYY"` string match.** Three label formats share one end year ("2025-2026" European, "2026" calendar-year leagues like MLS/Argentina/Brazil, "2026 Canada-Mexico-USA" tournaments). The exact-match-then-fallback-if-empty pattern is a trap: European labels always match, so the fallback never fires and calendar-league rows vanish silently. That excluded MLS/ARG/BRA from every SPM build until 2026-06-12 (`07_seasonal_ratings.R`).
+- **Positions**: prefer the 16-role classification (`classify_role(position, position_side)` in `R/minutes_model.R`) over the legacy GK/DEF/MID/FWD buckets for new features, aggregations and labels; the spread inside a bucket is real (CB ~87 min vs ST ~77).
 
 ## Gotchas
 
-- **WC expected-minutes tuning lives in `announced_squads.R`** — the `WC2026_EM_*` constants (tournament_boost = 5, prob_prior_k = 1, tournament_start) feed both the announced and derived squad resolvers. Values come from a WC2022 backtest (96 team-matches, game-2+; harness in `debug/wc_minutes_test/backtest_wc2022.R`): boost 5 cuts minutes MAE 21.0→19.2, XI-hit peaks at boost 3–5 and degrades by 8 (chases dead-rubber rotations). Don't raise `prob_prior_k`: the Beta prior monotonically worsens aggregate MAE — k=1 exists only to damp single-cap `p_start = 1.00` pathologies.
-- **The XGBoost minutes model is benched, deliberately** — `minutes_model*.R`/`minutes_query.R` are feature-complete (incl. `p_start_decay`, within-tournament accumulators, prev-team-match involvement, training/query parity tests) but LOSE to the tuned heuristic on the WC2022 holdout (22.4 vs 19.6 MAE, XI-hit tie). Don't wire it into the pipeline without re-running `debug/wc_minutes_test/train_eval_xgb.R` and beating the heuristic; its top features are the heuristic's own signals, so it mostly adds variance.
-- **NAMING: `panna` IS decayed xRAPM — nothing else may use the name** (Pete, 2026-09-03). The career-trait rating from `fit_career_rapm()` (halflife 365d, skill-SPM prior, `career_panna.parquet`). **`piero` is the weighted average of Panna + PSR + SPMR + EPR** — the four decayed ratings (weights 0.4/0.3/0.2/0.1 since 2026-09-15, `PIERO_WEIGHTS` in `pannadata/scripts/build_blog_data.R`). Of the four places once found relabeling a non-decayed xRAPM as `panna`: `08_panna_ratings.R` and `estimated-skills/05_skill_panna_ratings.R` are fixed (now `xrapm_career`/`xrapm_skill`, 2026-09-04); `02_player_ratings_to_team.R` overwrites its interim `panna` column with the leak-free career-Panna override ONLY when `career_panna_asof.parquet` is present; if the file is missing a publishing run (`is_publish_run()`: step 09 or 13 on and `PANNA_PUBLISH_DISABLED` unset) now `stop()`s, and a local run issues a `warning()` and keeps the season xRAPM under the name `panna` — so that site is only open for unpublished local runs. **`10_export_blog_data.R` still publishes the season xRAPM to the blog under the name `panna`** — the one remaining site (verified 2026-09-27). Full audit + history: `pannaverse/docs/plans/PANNA-RENAME-EXECUTION.md`.
-- **CONVENTION: positive = good, everywhere** (Pete, 2026-09-03; landed 2026-09-11, panna PR #235). RAPM/xRAPM `defense` and `team_season_strength.parquet`'s `def_rating` flip to positive=good at extraction (`extract_rapm_ratings()`/`extract_xrapm_ratings()`), not at each export site. EPV/PSV/WPA were already positive=good. Migration plan: `pannaverse/docs/plans/SIGN-CONVENTION-POSITIVE-IS-GOOD.md`. Every positive=good parquet export carries a `sign_convention` column stamped at write time and asserted by every reader (`.assert_team_strength_sign_convention()` in `R/constants.R`, `.assert_career_panna_sign_convention()` in `R/career_rapm.R`) — give any new export in this family the same tag+assert pattern from day one, and always regenerate an artifact AFTER the code that stamps it lands, never before. Incident history (a 7-week inverted-defense blog leak that motivated the assert, panna#F1) and the publish-ordering trap: `pannaverse/docs/reference/claude-md-detail-panna.md`.
-- **Replacement Level filter at export** — `10_export_blog_data.R` drops `player_id == "replacement"` rows before publishing. The synthetic row is a model artifact (game-state confound, picks up uncontrolled variance from league-season fixed effects), not a coherent player rating.
-- **SPADL's `bodypart` is a stub: every shot says "foot".** `map_opta_bodypart()` (`spadl_conversion.R`) only ever sets "head" for aerials (type 44) and "other" for keeper actions; its qualifier refinement was never written and the sole caller passes `qualifiers = NULL` (verified current 2026-09-27). Shots are types 13/14/15/16, so 100% of shots come through as "foot" against a real headers rate in the double digits — a pure train/serve skew, since the xG model is trained on Opta's real `body_part` (RightFoot/LeftFoot/Head). Join `body_part` from `opta_shot_events` on `(match_id, original_event_id)` instead — `add_xg_to_spadl(shot_lookup = )` and `add_xgot_to_spadl()` both do. Measured impact and the original mistaken claim this replaced: `pannaverse/docs/reference/claude-md-detail-panna.md`.
-- **`.get_col()` warns on missing columns** — memoized warnings via `.get_col_warned` env in `utils.R`
-- **`compute_match_elos()` time decay is opt-in** — pass `time_decay_halflife = N` (days) to scale K by `0.5 ^ ((max_date - match_date) / N)`. Default `NULL` = no decay (legacy behaviour). The v5 Elo optimization treated this as a tunable param and converged near "off" (~6500-day halflife), so it's not the default — but callers wanting recency weighting should set it (~720 days ≈ 0.7 weight at 1 year, matches the FIFA / SPI intuition).
-- **WP model is possession-team POV, not home POV** — since retraining 2026-05-19 the WP model predicts `P(team_in_possession wins)`. `add_wp_vars()` is torp-style: `wpa = fcase(team_id_next == team_id, wp_next - wp, default = (1 - wp_next) - wp)`. **Never** consume `wp` as a fixed-POV (home) probability and subtract neighbouring rows — possession changes flip POV and the delta gets ~30× inflated. The retro of this exact bug is at `pannaverse/docs/backlog/CLAUDE_TODO_WPA_SCALE_REGRESSION.md` (moved from this repo's root — verse docs live one level up, see pannaverse `CLAUDE.md`). Sanity bounds: per-event |WPA| ≤ 0.05 typically, per-match max ~0.5-1.0 (goal-causing events in close games), per-season top players ±5-10.
-- **Pipeline-script skip signal is a typed condition, not a magic string** — 10b/10c export scripts use `skip_league_cond("reason")` defined inline; outer `tryCatch(..., panna_skip_league = handler, error = ...)` dispatches on class. If you add a new league-iterating step, mirror that pattern (and the `.required_*_cols` + `validate_*_schema()` helper) rather than `stop("__skip_xxx__")` + `if (identical(e$message, ...))`. Class dispatch is robust to message drift.
+- **WC expected-minutes tuning lives in `announced_squads.R`**: the `WC2026_EM_*` constants (tournament_boost = 5, prob_prior_k = 1) feed both squad resolvers. Values come from a WC2022 backtest (96 team-matches, game 2+; harness `debug/wc_minutes_test/backtest_wc2022.R`, gitignored so it may be absent): boost 5 cuts minutes MAE 21.0 to 19.2, XI-hit peaks at boost 3-5 and degrades by 8 (chases dead-rubber rotations). Don't raise `prob_prior_k`: the Beta prior monotonically worsens MAE; k=1 only damps single-cap `p_start = 1.00` pathologies.
+- **The XGBoost minutes model is benched on purpose.** `minutes_model*.R` / `minutes_query.R` are feature-complete but lose to the tuned heuristic on the WC2022 holdout (22.4 vs 19.6 MAE, XI-hit tie); its top features are the heuristic's own signals, so it mostly adds variance. Don't wire it in without re-running `debug/wc_minutes_test/train_eval_xgb.R` and beating the heuristic.
+- **NAMING: `panna` IS decayed xRAPM, and nothing else may use the name** (Pete, 2026-09-03). It is the career-trait rating from `fit_career_rapm()` (halflife 365d, skill-SPM prior, `career_panna.parquet`). `piero` is the weighted average of Panna + PSR + SPMR + EPR (weights 0.4/0.3/0.2/0.1 since 2026-09-15, `PIERO_WEIGHTS` in `pannadata/scripts/build_blog_data.R`). `08_panna_ratings.R` and `05_skill_panna_ratings.R` now call the non-decayed fit `xrapm_career` / `xrapm_skill`. `02_player_ratings_to_team.R` overwrites its interim `panna` column with the leak-free career Panna only when `career_panna_asof.parquet` is present: a publishing run (`is_publish_run()`) `stop()`s if it is missing, a local run warns and keeps season xRAPM under the name `panna`. **`10_export_blog_data.R` still publishes season xRAPM to the blog as `panna`** (verified 2026-09-27), the one remaining site. Audit: `pannaverse/docs/plans/PANNA-RENAME-EXECUTION.md`.
+- **CONVENTION: positive = good, everywhere** (Pete, 2026-09-03; landed 2026-09-11, panna PR #235). RAPM/xRAPM `defense` and `team_season_strength.parquet`'s `def_rating` flip at extraction (`extract_rapm_ratings()` / `extract_xrapm_ratings()`), not at each export. Every positive=good parquet export carries a `sign_convention` column stamped at write time and asserted by every reader (`.assert_team_strength_sign_convention()` in `R/constants.R`, `.assert_career_panna_sign_convention()` in `R/career_rapm.R`). Give any new export in this family the same tag+assert from day one, and regenerate an artifact only AFTER the code that stamps it lands. Reason: a 7-week inverted-defense blog leak (panna#F1). Details and the publish-ordering trap: `pannaverse/docs/reference/claude-md-detail-panna.md`; plan: `pannaverse/docs/plans/SIGN-CONVENTION-POSITIVE-IS-GOOD.md`.
+- **Replacement Level filter at export**: `10_export_blog_data.R` drops `player_id == "replacement"` before publishing; the synthetic row is a model artifact (game-state confound, uncontrolled league-season fixed-effect variance), not a player rating.
+- **SPADL's `bodypart` is a stub: every shot says "foot".** `map_opta_bodypart()` (`spadl_conversion.R`) only sets "head" for aerials and "other" for keeper actions; its qualifier refinement was never written (verified 2026-09-27). The xG model is trained on Opta's real `body_part`, so this is pure train/serve skew. Join `body_part` from `opta_shot_events` on `(match_id, original_event_id)` instead (`add_xg_to_spadl(shot_lookup = )` and `add_xgot_to_spadl()` do). Impact: `pannaverse/docs/reference/claude-md-detail-panna.md`.
+- **`compute_match_elos()` time decay is opt-in** (`time_decay_halflife = N` days; default `NULL` = none). The v5 Elo optimisation converged near "off", so it is not the default; callers wanting recency weighting should set ~720 days.
+- **WP model is possession-team POV, not home POV** (since retraining 2026-05-19): it predicts `P(team_in_possession wins)`, and `add_wp_vars()` is `wpa = fcase(team_id_next == team_id, wp_next - wp, default = (1 - wp_next) - wp)`. Never subtract neighbouring `wp` rows as a fixed-POV probability: possession changes flip POV and the delta inflates ~30x. Retro: `pannaverse/docs/backlog/CLAUDE_TODO_WPA_SCALE_REGRESSION.md`. Sanity bounds: per-event |WPA| <= 0.05 typically, per-match max ~0.5-1.0, per-season top players +-5-10.
+- **Skip signals in pipeline scripts are typed conditions**: 10b/10c use `skip_league_cond("reason")` with `tryCatch(..., panna_skip_league = handler, error = ...)`. Mirror that (and the `.required_*_cols` + `validate_*_schema()` helper) in any new league-iterating step instead of `stop("__skip_xxx__")` message matching, which breaks on message drift.
 
 ## GitHub Actions
 
-| Workflow | Trigger | Purpose |
-|----------|---------|---------|
-| `R-CMD-check.yaml` | Push to `dev`, PRs to `main` | Package checks |
-| `opta-pipeline.yml` | Daily `opta-scrape-complete` dispatch / manual dispatch | Opta RAPM/SPM on GHA, auto-uploads caches; a dispatch is a full rebuild that publishes ratings (2h05m when re-enabled 2026-10-10; median 141 min over the 33 successful runs 13 Oct - 14 Nov 2026, 154 min on 2026-11-14). Fits the 16GB runner since 2026-10-10 (panna#87, #286): step 7 fits each season in its own callr child, and steps 5/7 read `02_opta_stats_narrow.rds` (only the columns they use, written by step 2; keep lists in `R/spm_opta.R`). Peaks on run 38021761037: steps 1-2 ~13.8GB, step 5 13.0GB, step 7 8.8GB of 16GB. Test without publishing: `-f upload_caches=false -f upload_ratings=false` (each run keeps `07_seasonal_ratings.rds` as a 7-day artifact) |
-| `pkgdown.yaml` | Push | Documentation site |
-| `predictions-pipeline.yml` | Wed 8 AM UTC / manual / `opta-scrape-complete` dispatch | Weekly match predictions. Runs a skills step-01 pre-pass, then all numbered steps 01-13 including the lettered sub-steps (01b, 04b, 07b, 10b-10d, 11 WC2026 sim, 12 and 12b-12f); step 13 publishes the release data. The workflow's `run_steps` block is the source of truth. Triggers `predictions-complete` repository_dispatch on `pannadata` to refresh blog data. Note: WC2026 sim defaults to FALSE in `run_predictions_opta.R` but the workflow enables it in its `run_steps` override. |
-| `psr-weekly-snapshot.yml` | Weekly snapshot / manual | PSR weekly snapshot generation. Dispatch input `skills_sidecar_from=<date>` (player-stat model P1) instead writes weekly per-90 skills from that date as run artifact `skills-weekly-sidecar` (13 skills incl. a card rate estimated only there; rows = players with a 10+ min match in [d-56, d+7)) and uploads NO PSR; check the file with `data-raw/player-stat-preds/check_skills_sidecar.py`. Weekly from 2022-07: 231 dates, ~2.5 h, peak RSS 13.8 GB of 16 |
-| `epr-weekly-snapshot.yml` | Weekly snapshot / manual | EPR weekly snapshot generation, builds `opta_epr_weekly.parquet`, mirrors `psr-weekly-snapshot.yml`. Rebuilds every snapshot on every run since 2026-11-15 (25-46 min); it was incremental from 2026-06-23 until reused snapshots were found to carry stale game-log joins. `EPR_INCREMENTAL=1` restores the old reuse behaviour for a quick local run (`build_epr_weekly.R`) |
-| `epv-pipeline.yml` | Daily `opta-scrape-complete` dispatch + Sunday 18:00 cron (both xmetrics_only, published models) / manual dispatch for retrains | EPV model training pipeline. Daily dispatch added 2026-07-18 (panna#150) so `opta_xmetrics_bymatch.parquet` follows every scrape — game-logs xGOT/GSAA no longer go NULL between Sundays. Own concurrency group (NOT panna-release-writer — pending-slot cancellation risk vs predictions' same-event run) |
-| `skills-seasonal.yml` | Monday 04:00 UTC (gate + publish on main since 2026-11-17) / manual dispatch (`publish=true` on main uploads) | Skills chain on runners, one job per stage: skills 01 -> 04c decayed RAPM target -> 02 -> 03 -> 06, then a coverage gate. Publishes `06_seasonal_ratings.rds`, `03_skill_spm.rds`, `psr_league_offsets.parquet` to predictions-cache |
-| `career-panna.yml` | Monday 20:00 UTC (publishes, runs main's copy; since 2026-11-17, before that it had no schedule and the site's Panna went 4 weeks stale) / manual dispatch (`upload=true` publishes on main/dev); pushes to `career-panna-*` branches are dry builds | Rebuilds `career_panna.parquet` (skills step 09, the rating called Panna) and publishes it to ratings-data, but only when its rank Spearman against the published file is at least 0.95 (`force_publish` dispatch input for a deliberate change). About 7 minutes |
-| `career-panna-asof.yml` | 2nd of the month 20:00 UTC (publishes, runs main's copy) / manual dispatch | Rebuilds `career_panna_asof.parquet` (step 09b, one leak-free career Panna fit per month) for the predictions model and 10b's XI strength |
-| `game-logs-rebuild.yml` | Manual dispatch (`seasons` input) / pushes to `exp/game-logs-rebuild*` branches | Rebuilds `game_logs_<season>.parquet` for chosen seasons, one job per season, as run artifacts. Never uploads to a release |
-| `freshness-check.yml` | Daily 21:30 UTC (8:30am Sydney) / manual (`today` input tests the failure path) | Fails when a published file is past its allowed lag or a league's game logs trail its fixtures (panna#504). `data-raw/check_published_freshness.py` reads date columns over HTTP with DuckDB (no 900 MB downloads); lags in its `CHECKS` table. Publishes nothing |
-| `league-walkforward.yml` | Manual dispatch (`source_run_id`, `league`, `seasons`) | Walk-forward pre-match predictions for past league seasons, refit monthly; uploads to predictions-latest only with publish on, from main or dev |
+Workflow files in `.github/workflows/` are the source of truth for triggers and steps. Things the files don't say:
 
-## Documentation convention
+- **`opta-pipeline.yml`**: a daily `opta-scrape-complete` dispatch is a full rebuild that publishes ratings (~2h20m median). It fits the 16 GB runner since 2026-10-10 (panna#87, #286): step 7 fits each season in its own callr child, and steps 5/7 read `02_opta_stats_narrow.rds` (step 2 writes only the columns they use; the lists are in `R/spm_opta.R`). Test without publishing: `-f upload_caches=false -f upload_ratings=false` (each run keeps `07_seasonal_ratings.rds` as a 7-day artifact).
+- **`predictions-pipeline.yml`**: the workflow's `run_steps` block is the source of truth for which steps run; the WC2026 sim defaults to FALSE in `run_predictions_opta.R` but the workflow enables it. Step 13 publishes release data, and it triggers `predictions-complete` repository_dispatch on `pannadata` to refresh blog data.
+- **`psr-weekly-snapshot.yml`**: dispatch input `skills_sidecar_from=<date>` writes weekly per-90 skills as run artifact `skills-weekly-sidecar` and uploads NO PSR; check it with `data-raw/player-stat-preds/check_skills_sidecar.py`. A weekly build from 2022-07 is ~2.5 h, peak RSS 13.8 GB of 16.
+- **`epr-weekly-snapshot.yml`**: rebuilds every snapshot on every run (since 2026-11-15) because incremental reuse carried stale game-log joins. `EPR_INCREMENTAL=1` restores reuse for a quick local run of `build_epr_weekly.R`.
+- **`epv-pipeline.yml`**: daily dispatch and Sunday cron run `xmetrics_only` with published models; manual dispatch is for retrains. Daily dispatch (panna#150) keeps `opta_xmetrics_bymatch.parquet` current so game-log xGOT/GSAA don't go NULL between Sundays. It has its own concurrency group, NOT `panna-release-writer` (pending-slot cancellation risk against predictions' same-event run).
+- **`skills-seasonal.yml`**: Monday chain of one job per stage with a coverage gate; publishes `06_seasonal_ratings.rds`, `03_skill_spm.rds`, `psr_league_offsets.parquet` to predictions-cache only on main (`publish=true` on dispatch).
+- **`career-panna.yml`**: scheduled Monday (since 2026-11-17; before that no schedule and the site's Panna went 4 weeks stale). Publishes `career_panna.parquet` to ratings-data only if its rank Spearman against the published file is >= 0.95 (`force_publish` input for a deliberate change); pushes to `career-panna-*` branches are dry builds. **`career-panna-asof.yml`** builds the leak-free monthly `career_panna_asof.parquet` (step 09b) on the 2nd of the month.
+- **`game-logs-rebuild.yml`**: builds `game_logs_<season>.parquet` as run artifacts only; it never uploads to a release.
+- **`freshness-check.yml`**: daily, publishes nothing; fails when a published file is past its allowed lag or a league's game logs trail its fixtures (panna#504). `data-raw/check_published_freshness.py` reads date columns over HTTP with DuckDB; lags are in its `CHECKS` table. `today` input tests the failure path.
+- **`league-walkforward.yml`**: uploads to predictions-latest only with publish on, from main or dev.
+- GitHub scheduled runs often start hours after the cron time: read recent run start times before quoting when a job runs.
 
-Deep/verse-level docs (reviews, plans, incidents, reference material, backlog TODOs) live one level
-up at `pannaverse/docs/{reviews,plans,incidents,reference,backlog}/`, not in this repo — see
-`pannaverse/docs/HOME.md` for the index. This repo keeps only README, CLAUDE, NEWS, LICENSE,
-cran-comments, DATA_DICTIONARY, MODELS, OPTA_REFERENCE, and ARCHITECTURE at its root.
-`pannaverse/docs/NEXT-STEPS.md` and `pannaverse/docs/DECISIONS.md` are the living queue/decision-log — update
-them at the end of a session. Reviews under `docs/reviews/` are immutable once written (append
-addenda, don't rewrite historical prose). New idea/TODO files belong in `pannaverse/docs/backlog/`,
-not at this repo's root.
+## Docs
 
-## Agent skills
-
-### Issue tracker
-
-Issues live in this repo's GitHub Issues (`peteowen1/panna`). See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Canonical defaults (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context — one `CONTEXT.md` + `docs/adr/` at this repo's root (neither exists yet; created lazily by `/domain-modeling`). See `docs/agents/domain.md`.
-
+Verse-level docs live at `pannaverse/docs/` (index `HOME.md`; see the parent `CLAUDE.md`). This repo keeps only README, CLAUDE, NEWS, LICENSE, cran-comments, DATA_DICTIONARY, MODELS, OPTA_REFERENCE and ARCHITECTURE at its root; new idea/TODO files go in `pannaverse/docs/backlog/`. Issues: GitHub Issues `peteowen1/panna` (`docs/agents/issue-tracker.md`, `triage-labels.md`, `domain.md`).
