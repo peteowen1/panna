@@ -22,9 +22,11 @@
 .WP_STRUCTURAL_BASE <- c("time_remaining", "stoppage_seconds", "m_home", "red_home",
                          "is_second_half", "is_extra_time", "elo_diff")
 # Team-strength inputs: zeroed for the team-agnostic view. A new strength input
-# (a lineup rating, a betting line) must be added here too, or the agnostic view
-# quietly keeps it.
-.WP_STRENGTH_FEATURES <- c("elo_diff", "xi_diff")
+# (a lineup rating, pre-match goal expectation, or 3-way prior) must be added
+# here too, or the agnostic view quietly keeps it.
+.WP_STRENGTH_FEATURES <- c("elo_diff", "xi_diff", "pred_gd",
+                           "pre_p_home", "pre_p_draw", "pre_p_away",
+                           "pre_lambda_home", "pre_lambda_away")
 
 # Seconds elapsed past regulation/half boundary (45:00 in H1, 90:00 in H2,
 # 105:00 in ET1, 120:00 in ET2). Falls back to 0 when timestamps are absent

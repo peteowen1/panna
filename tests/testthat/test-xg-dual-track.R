@@ -71,3 +71,85 @@ test_that("compute_causal_gk_shotstopping is strictly causal with positive = goo
   expect_gt(res$leaderboard$saved_per_100_xgot[1], 0)
   expect_lt(res$leaderboard$saved_per_100_xgot[2], 0)
 })
+
+test_that("compute_causal_xi_finishing_gk is strictly causal, detects backup GK dropoff, and mirrors cleanly", {
+  dates <- seq.Date(as.Date("2024-08-01"), by = "7 days", length.out = 8)
+  matches <- data.frame(
+    match_id = paste0("m", 1:8),
+    match_date = dates,
+    home_team_id = "H",
+    away_team_id = "A",
+    stringsAsFactors = FALSE
+  )
+  # Build 11 starters per side; on match 6, Home switches from regular GK ("h_gk1") to backup ("h_gk2")
+  lu_list <- lapply(1:8, function(k) {
+    h_gk <- if (k == 6L) "h_gk2" else "h_gk1"
+    data.frame(
+      match_id = paste0("m", k),
+      match_date = dates[k],
+      team_id = c(rep("H", 11), rep("A", 11)),
+      player_id = c(h_gk, paste0("h_of", 1:10), "a_gk1", paste0("a_of", 1:10)),
+      position = c("Goalkeeper", rep("Midfielder", 10), "Goalkeeper", rep("Midfielder", 10)),
+      formation_place = c("1", as.character(2:11), "1", as.character(2:11)),
+      is_starter = TRUE,
+      stringsAsFactors = FALSE
+    )
+  })
+  lu <- do.call(rbind, lu_list)
+
+  # Home striker h_of1 finishes above xG; regular GK h_gk1 is elite (concedes 0.2 on 2.0 xGOT);
+  # Away GK a_gk1 is poor (concedes 3.0 on 2.0 xGOT); backup GK h_gk2 has zero prior history.
+  xm_list <- lapply(1:8, function(k) {
+    h_gk <- if (k == 6L) "h_gk2" else "h_gk1"
+    data.frame(
+      match_id = paste0("m", k),
+      match_date = dates[k],
+      player_id = c("h_of1", "a_of1", h_gk, "a_gk1"),
+      shots = c(4L, 4L, 0L, 0L),
+      penalty_goals = 0L,
+      npgoals = c(2, 0, NA, NA),
+      npxg = c(0.6, 0.6, NA, NA),
+      xgot_faced = c(NA, NA, 2.0, 2.0),
+      goals_conceded = c(NA, NA, if (k == 6L) 4.0 else 0.2, 3.0),
+      stringsAsFactors = FALSE
+    )
+  })
+  xm <- do.call(rbind, xm_list)
+
+  out <- compute_causal_xi_finishing_gk(matches, lu, xm, k_fin = 10, k_gk = 10, reg_gk_min_starts = 3L)
+  expect_equal(attr(out, "sign_convention"), "positive_is_good")
+  expect_equal(nrow(out), 8L)
+
+  # Strict causality on match 1: zero prior history -> 0 finishing & 0 GK skill, NA backup_gk
+  expect_equal(out[match_id == "m1", xi_fin_weighted_diff], 0, tolerance = 1e-12)
+  expect_equal(out[match_id == "m1", gk_skill_diff], 0, tolerance = 1e-12)
+  expect_true(is.na(out[match_id == "m1", home_backup_gk]))
+
+  # Match 5 (regular GK starts after 4 prior matches): positive finishing & GK advantage, backup_gk = 0
+  expect_gt(out[match_id == "m5", xi_fin_weighted_diff], 0)
+  expect_gt(out[match_id == "m5", xi_fin_xgoals_diff], 0)
+  expect_gt(out[match_id == "m5", gk_skill_diff], 0)
+  expect_equal(out[match_id == "m5", home_backup_gk], 0)
+  expect_equal(out[match_id == "m5", home_gk_vs_reg], 0, tolerance = 1e-12)
+
+  # Match 6 (backup GK h_gk2 starts for Home): backup_gk == 1, negative gk_vs_reg dropoff & exp dropoff!
+  expect_equal(out[match_id == "m6", home_backup_gk], 1)
+  expect_equal(out[match_id == "m6", away_backup_gk], 0)
+  expect_equal(out[match_id == "m6", backup_gk_diff], 1)
+  expect_lt(out[match_id == "m6", home_gk_vs_reg], 0)
+  expect_lt(out[match_id == "m6", home_gk_vs_reg_exp], 0)
+
+  # Strict future-mutation invariance: modifying match 7-8 outcomes must NOT alter matches 1-6!
+  xm_mut <- xm
+  xm_mut$npgoals[xm_mut$match_id %in% c("m7", "m8")] <- 99
+  xm_mut$goals_conceded[xm_mut$match_id %in% c("m7", "m8")] <- 99
+  out_mut <- compute_causal_xi_finishing_gk(matches, lu, xm_mut, k_fin = 10, k_gk = 10, reg_gk_min_starts = 3L)
+  expect_equal(out[1:6], out_mut[1:6], tolerance = 1e-12)
+
+  # Orientation symmetry under mirror_match_rows()
+  mir <- mirror_match_rows(out[match_id == "m6"])
+  expect_equal(mir$home_gk_skill, out[match_id == "m6", away_gk_skill])
+  expect_equal(mir$gk_skill_diff, -out[match_id == "m6", gk_skill_diff])
+  expect_equal(mir$backup_gk_diff, -out[match_id == "m6", backup_gk_diff])
+  expect_equal(mir$tot_backup_gk, out[match_id == "m6", tot_backup_gk])
+})
