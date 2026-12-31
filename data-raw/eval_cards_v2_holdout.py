@@ -436,9 +436,19 @@ def load_fd_with_opta_refs(seasons: tuple[str, ...] = cards_v1.ALL_FD_SEASONS) -
             sub["dt"] = pd.to_datetime(sub["Date"], dayfirst=True, errors="coerce")
             sub["season"] = sdir
             sub["season_end_year"] = int(sdir[:4]) + 1
+            sub["_src_mtime"] = f.stat().st_mtime
+            sub["_has_ref"] = sub.get("Referee", pd.Series("", index=sub.index)).notna().astype(int)
             frames.append(sub)
 
     all_m = pd.concat(frames, ignore_index=True).dropna(subset=["dt"])
+    n_raw = len(all_m)
+    all_m = (
+        all_m.sort_values(["_has_ref", "_src_mtime"], ascending=[True, True])
+        .drop_duplicates(["league", "season", "dt", "HomeTeam", "AwayTeam"], keep="last")
+        .drop(columns=["_src_mtime", "_has_ref"])
+    )
+    if n_raw > len(all_m):
+        print(f"Deduplicated {n_raw - len(all_m)} duplicate football-data rows (e.g., E0.csv + E0_2627.csv).", flush=True)
     for c in ("HF", "AF", "FTHG", "FTAG", "AvgH", "AvgD", "AvgA", "Avg>2.5", "Avg<2.5"):
         if c not in all_m.columns:
             all_m[c] = np.nan

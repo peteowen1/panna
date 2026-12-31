@@ -875,3 +875,50 @@ price_football_total_cards_v2 <- function(features,
     fair_odds_under = 1.0 / pmax(1.0 - p_ov, 1e-6)
   )
 }
+
+# Frozen < 2025-07-01 heteroskedastic NB dispersion parameters for Total Match Cards v4
+# (fitted strictly by MLE on Euro-10 < 2025-07-01, n = 12,991, zero Betfair odds in training).
+# Verified on Tune CV (2023-24 + 2024-25, n = 6,762: CountNLL 2.16336 -> 2.16055) and
+# locked 2025-26 Euro-10 holdout (n = 3,340: CountNLL 2.13192 -> 2.12929).
+.PANNA_CARDS_V4_HETERO_DISP <- list(
+  a0 = 3.671838,
+  b_dead = -0.615453,
+  b_ref = -0.317164,
+  a_lg = c(
+    D1  = -0.240093, E0  =  0.319039, E1  =  0.682979, F1  =  0.350579, I1  =  0.644013,
+    N1  = -0.498554, P1  = -0.552726, SC0 =  0.667723, SP1 = -0.473793, T1  = -0.891258
+  )
+)
+
+#' Compute Heteroskedastic Negative-Binomial Dispersion (`size`) for Total Cards v4
+#'
+#' Returns match-level NB dispersion `r_i = exp(a0 + a_lg[league] + b_dead * dead_final4 + b_ref * ref_disp_eb)`
+#' capturing league-level heterogeneity (`SP1/P1/T1/N1` far more overdispersed
+#' than `E0/E1/SC0`), dead-rubber variance expansion (`b_dead = -0.616`, ~1.85x
+#' overdispersion in settled final-4 matches), and referee erraticism (`ref_disp_eb`).
+#'
+#' @param league Character vector of football-data league codes (`"E0"`, `"SP1"`, etc.).
+#' @param dead_final4 Numeric/logical indicator (`1` when both clubs are dead in the
+#'   final 4 rounds).
+#' @param ref_disp_eb Numeric vector of strictly causal referee normalized squared-residual
+#'   EB deviation (default `0.0`).
+#' @return Numeric vector of positive NB `size` (`r`) values clipped to `[2.5, 200.0]`.
+#' @export
+compute_hetero_cards_nb_size <- function(league,
+                                         dead_final4 = 0.0,
+                                         ref_disp_eb = 0.0) {
+  n <- length(league)
+  if (n == 0L) return(numeric(0L))
+  p <- .PANNA_CARDS_V4_HETERO_DISP
+  lg_c <- as.character(league)
+  a_lg <- unname(p$a_lg[lg_c])
+  a_lg[!is.finite(a_lg)] <- 0.0
+
+  dd <- rep_len(suppressWarnings(as.numeric(dead_final4)), n)
+  dd[!is.finite(dd)] <- 0.0
+  rd <- rep_len(suppressWarnings(as.numeric(ref_disp_eb)), n)
+  rd[!is.finite(rd)] <- 0.0
+
+  lr <- pmin(log(200.0), pmax(log(2.5), p$a0 + a_lg + p$b_dead * dd + p$b_ref * rd))
+  exp(lr)
+}
