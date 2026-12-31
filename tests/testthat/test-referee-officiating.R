@@ -193,3 +193,23 @@ test_that("price_football_total_cards_v2 obeys physics, monotonicity, and gracef
   expect_gt(p_na$p_push_cards, 0.10)
   expect_equal(p_na$p_over_cards + p_na$p_under_cards, 1.0, tolerance = 1e-12)
 })
+
+test_that("compute_hetero_cards_nb_size captures league, dead-rubber, and referee heterogeneity", {
+  r_lg <- compute_hetero_cards_nb_size(c("SP1", "T1", "P1", "E0", "E1", "SC0", "UNKNOWN"))
+  expect_true(all(is.finite(r_lg) & r_lg >= 2.5 & r_lg <= 200.0))
+  # High-variance leagues (SP1, T1, P1) must have strictly lower r than E0/E1/SC0
+  expect_lt(r_lg[1], r_lg[4])
+  expect_lt(r_lg[2], r_lg[5])
+  expect_lt(r_lg[3], r_lg[6])
+
+  # Dead-rubber final-4 rounds and erratic referees widen variance (lower r)
+  r_base <- compute_hetero_cards_nb_size("E0", dead_final4 = 0, ref_disp_eb = 0)
+  r_dead <- compute_hetero_cards_nb_size("E0", dead_final4 = 1, ref_disp_eb = 0)
+  r_err  <- compute_hetero_cards_nb_size("E0", dead_final4 = 0, ref_disp_eb = 0.5)
+  expect_lt(r_dead, r_base)
+  expect_lt(r_err, r_base)
+
+  # NA inputs fall back gracefully
+  r_na <- compute_hetero_cards_nb_size(NA_character_, dead_final4 = NA_real_, ref_disp_eb = NA_real_)
+  expect_true(is.finite(r_na) && r_na > 10.0)
+})
