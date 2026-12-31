@@ -4,12 +4,21 @@
 \alias{prepare_opta_events_for_splints}
 \title{Prepare Opta Events for Splint Creation}
 \usage{
-prepare_opta_events_for_splints(opta_events, match_results = NULL)
+prepare_opta_events_for_splints(
+  opta_events,
+  match_results = NULL,
+  lineups = NULL
+)
 }
 \arguments{
 \item{opta_events}{Data frame from load_opta_events()}
 
 \item{match_results}{Data frame with home_team, away_team, team_id mapping}
+
+\item{lineups}{Optional prepared lineups data frame (with \code{match_id},
+\code{player_id}, \code{minutes}, and optional \code{off_minute}) used to
+restrict red cards strictly to on-pitch players (excluding unused bench
+subs and already-subbed-off players).}
 }
 \value{
 Data frame with columns: match_id, minute, added_time, event_type,

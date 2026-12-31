@@ -899,3 +899,11 @@ utils::globalVariables(c(
   ".last_epv", ".last_true", ".pid_chr", ".lu_date", ".days_eff", ".last_match_date",
   "ospmr", "dspmr", "spmr"
 ))
+
+# Red-card hygiene, joint team strength, EPV v2, and EPR man-adv exposure
+utils::globalVariables(c(
+  ".mid_tmp", ".rc_pid_tmp", ".in_lu_ok", ".sub_off", "i..sub_off",
+  ".lu_on", ".lu_off", ".t1", ".t1_inc", ".t2_inc", ".t1_reds", ".t2_reds",
+  "w_obs", ".on", ".off", ".dur", "mins_up", "mins_dn", "share_up", "share_dn",
+  "man_adv_share", "rc_team", "rc_min"
+))

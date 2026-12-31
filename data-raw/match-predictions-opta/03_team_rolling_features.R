@@ -90,6 +90,10 @@ message(sprintf("  Final-state Elo range across %d teams: %.0f to %.0f",
 
 message("  Computing rolling team features...")
 
+# Save un-imputed xG copy for joint Poisson team strength (falls back to goals
+# where xG is missing rather than imputing league-average xG).
+played_for_joint <- played
+
 # Fill missing xG with the league's average xG (less noisy than actual goals),
 # taken over matches played BEFORE the row's date only. The all-seasons mean
 # used until 2026-10 let later seasons' xG into earlier rows' rolling form
@@ -137,6 +141,28 @@ rolling_team <- compute_team_rolling_features(.form_names(played), windows = ROL
 
 message(sprintf("  Rolling features: %d matches, %d columns",
                 nrow(rolling_team), ncol(rolling_team) - 1))
+
+# 6b. Compute Joint Opponent-Adjusted Team Strength (B_M0: 0.70*xG + 0.30*Goals) ----
+# Strictly causal monthly walk-forward Poisson Ridge (halflife=365d, lam=10).
+# Validated on 2024-2026 top-10 European OOS (-0.00218 PNLL / -0.00203 1X2 LL
+# on top of all 248 existing features, p < 0.0001). Column names (home_joint_*,
+# away_joint_*, joint_*_diff) are mirror_match_rows()-safe.
+message("  Computing walk-forward joint Poisson team strength...")
+upcoming_raw <- fixture_results[fixture_results$match_status != "Played", ]
+joint_res <- compute_walkforward_team_strength(
+  played   = .form_names(played_for_joint),
+  upcoming = if (nrow(upcoming_raw) > 0L) .form_names(upcoming_raw) else NULL,
+  step_days = 30L,
+  min_train_matches = 200L,
+  target = "blend",
+  xg_weight = 0.70,
+  halflife_days = 365,
+  lambda_team = 10.0,
+  verbose = TRUE
+)
+joint_played <- joint_res$per_match
+joint_upcoming <- joint_res$upcoming
+rm(played_for_joint, upcoming_raw)
 
 # Upcoming fixtures get each team's form AS OF ITS LAST PLAYED MATCH (review
 # R069/R070): the mean of its last w played matches (NA with fewer than w,
@@ -194,6 +220,7 @@ if (length(upcoming_ids) > 0) {
 # 7. Combine ----
 
 rolling_features <- merge(elo_features, rolling_team, by = "match_id", all.x = TRUE)
+rolling_features <- merge(rolling_features, joint_played, by = "match_id", all.x = TRUE)
 
 # 8. Add Elo for Upcoming Fixtures ----
 
@@ -263,6 +290,12 @@ if (nrow(upcoming) > 0) {
     n_form <- sum(!is.na(fixture_elos[["home_points_last_10"]]))
     message(sprintf("  Rolling form for %d/%d fixtures (%.0f%%)",
                     n_form, nrow(fixture_elos), 100 * n_form / nrow(fixture_elos)))
+  }
+  if (!is.null(joint_upcoming)) {
+    fixture_elos <- merge(fixture_elos, joint_upcoming, by = "match_id", all.x = TRUE)
+    n_jt <- sum(!is.na(fixture_elos[["home_joint_pred_goals"]]))
+    message(sprintf("  Joint team strength for %d/%d fixtures (%.0f%%)",
+                    n_jt, nrow(fixture_elos), 100 * n_jt / nrow(fixture_elos)))
   }
 
   # Append fixture rows to rolling_features

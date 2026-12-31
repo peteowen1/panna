@@ -972,8 +972,8 @@ create_splint_boundaries_fast <- function(events, shots = NULL, include_goals = 
     goals_away = goals_in_splint$away,
     red_home = red_counts$home,
     red_away = red_counts$away,
-    n_players_home = 11 - red_counts$home,
-    n_players_away = 11 - red_counts$away
+    n_players_home = pmax(7L, 11L - red_counts$home),
+    n_players_away = pmax(7L, 11L - red_counts$away)
   )
 }
 
@@ -1189,12 +1189,16 @@ get_splint_players <- function(splint_data, splint_id) {
 #'
 #' @param opta_events Data frame from load_opta_events()
 #' @param match_results Data frame with home_team, away_team, team_id mapping
+#' @param lineups Optional prepared lineups data frame (with \code{match_id},
+#'   \code{player_id}, \code{minutes}, and optional \code{off_minute}) used to
+#'   restrict red cards strictly to on-pitch players (excluding unused bench
+#'   subs and already-subbed-off players).
 #'
 #' @return Data frame with columns: match_id, minute, added_time, event_type,
 #'   is_goal, is_sub, is_red_card, is_home, player_id, player_name
 #'
 #' @keywords internal
-prepare_opta_events_for_splints <- function(opta_events, match_results = NULL) {
+prepare_opta_events_for_splints <- function(opta_events, match_results = NULL, lineups = NULL) {
   if (is.null(opta_events) || nrow(opta_events) == 0) {
     return(data.frame(
       match_id = character(0),
@@ -1215,7 +1219,7 @@ prepare_opta_events_for_splints <- function(opta_events, match_results = NULL) {
   events <- opta_events
   events$minute <- as.numeric(events$minute)
   events$added_time <- if (has_second) as.numeric(events$second) / 60 else 0
-  events$is_goal <- events$event_type %in% c("goal")
+  events$is_goal <- events$event_type %in% c("goal", "own_goal")
   events$is_sub <- events$event_type %in% c("substitution")
   events$is_red_card <- events$event_type %in% c("red_card", "second_yellow")
 
@@ -1232,6 +1236,96 @@ prepare_opta_events_for_splints <- function(opta_events, match_results = NULL) {
   } else {
     # Fallback: set is_home to NA (will be inferred later)
     events$is_home <- NA
+  }
+
+  # Own goals in Opta are recorded under the conceding player's team_id /
+  # team_position, so flip is_home to credit the scoring opponent.
+  own_goal_flag <- events$event_type == "own_goal"
+  if ("is_own_goal" %in% names(events)) {
+    own_goal_flag <- own_goal_flag | (events$is_own_goal %in% TRUE)
+  }
+  flip_og <- own_goal_flag & !is.na(events$is_home)
+  if (any(flip_og)) {
+    events$is_home[flip_og] <- !events$is_home[flip_og]
+  }
+
+  # Red-card hygiene:
+  # 1) Drop coach/manager/staff red cards (missing/blank player_id).
+  # 2) Drop bench/unused-sub and already-subbed-off red cards when lineups
+  #    are available.
+  # 3) Deduplicate second_yellow + red_card emitted as two rows for the same
+  #    (match_id, player_id) so a single dismissal never turns 10v11 into 9v11.
+  rc_idx <- which(events$is_red_card %in% TRUE)
+  if (length(rc_idx) > 0L) {
+    pid_chr <- if ("player_id" %in% names(events)) {
+      trimws(as.character(events$player_id[rc_idx]))
+    } else {
+      rep(NA_character_, length(rc_idx))
+    }
+    has_pid_col <- "player_id" %in% names(events)
+    if (has_pid_col) {
+      # Drop blank/NA player_id (touchline / coach red cards)
+      blank_rc <- is.na(pid_chr) | !nzchar(pid_chr)
+      if (any(blank_rc)) {
+        events$is_red_card[rc_idx[blank_rc]] <- FALSE
+      }
+    }
+
+    # Filter against lineups if provided (require minutes > 0; drop already subbed off)
+    rc_idx <- which(events$is_red_card %in% TRUE)
+    if (length(rc_idx) > 0L && has_pid_col && !is.null(lineups) && nrow(lineups) > 0L &&
+        all(c("match_id", "player_id") %in% names(lineups))) {
+      lu_dt <- data.table::as.data.table(lineups)
+      min_col <- intersect(c("minutes", "minutes_played"), names(lu_dt))[1L]
+      if (!is.na(min_col)) {
+        lu_played <- lu_dt[!is.na(get(min_col)) & as.numeric(get(min_col)) > 0,
+                           .(match_id = as.character(match_id),
+                             player_id = trimws(as.character(player_id)),
+                             .lu_off = if ("off_minute" %in% names(lu_dt)) as.numeric(off_minute) else NA_real_,
+                             .lu_on  = if ("on_minute" %in% names(lu_dt)) as.numeric(on_minute) else NA_real_)]
+        lu_played <- lu_played[, .(
+          .lu_on = if (all(is.na(.lu_on))) NA_real_ else min(.lu_on, na.rm = TRUE),
+          .lu_off = if (all(is.na(.lu_off))) NA_real_ else max(.lu_off, na.rm = TRUE)
+        ), by = .(match_id, player_id)]
+        lu_matches <- unique(as.character(lu_dt$match_id))
+
+        rc_dt <- data.table::data.table(
+          .row = rc_idx,
+          match_id = as.character(events$match_id[rc_idx]),
+          player_id = trimws(as.character(events$player_id[rc_idx])),
+          .rc_min = events$minute[rc_idx] + ifelse(is.na(events$added_time[rc_idx]), 0, events$added_time[rc_idx])
+        )
+        rc_dt <- lu_played[rc_dt, on = .(match_id, player_id)]
+        # Only drop rows in matches where lineups exist
+        in_lu_match <- rc_dt$match_id %chin% lu_matches
+        not_played <- in_lu_match & is.na(rc_dt$.lu_on) & is.na(rc_dt$.lu_off) &
+          !(paste0(rc_dt$match_id, "\r", rc_dt$player_id) %chin%
+              paste0(lu_played$match_id, "\r", lu_played$player_id))
+        already_off <- in_lu_match & !is.na(rc_dt$.lu_off) & is.finite(rc_dt$.rc_min) &
+          (rc_dt$.lu_off < rc_dt$.rc_min - 1.0)
+        drop_rc <- rc_dt$.row[not_played | already_off]
+        if (length(drop_rc) > 0L) {
+          events$is_red_card[drop_rc] <- FALSE
+        }
+      }
+    }
+
+    # Deduplicate multiple red-card rows per (match_id, player_id) — keeps
+    # earliest event time (fixes Opta emitting both second_yellow and red_card).
+    rc_idx <- which(events$is_red_card %in% TRUE)
+    if (length(rc_idx) > 1L && has_pid_col) {
+      rc_t <- events$minute[rc_idx] + ifelse(is.na(events$added_time[rc_idx]), 0, events$added_time[rc_idx])
+      ord <- order(as.character(events$match_id[rc_idx]),
+                   trimws(as.character(events$player_id[rc_idx])),
+                   rc_t)
+      rc_ord <- rc_idx[ord]
+      keys <- paste0(as.character(events$match_id[rc_ord]), "\r",
+                     trimws(as.character(events$player_id[rc_ord])))
+      dup_rc <- rc_ord[duplicated(keys)]
+      if (length(dup_rc) > 0L) {
+        events$is_red_card[dup_rc] <- FALSE
+      }
+    }
   }
 
   # Select columns for compatibility
@@ -1468,9 +1562,10 @@ create_opta_processed_data <- function(opta_lineups, opta_events = NULL,
   # Prepare lineups (chain-derived player_timing overrides on/off when supplied)
   lineups <- prepare_opta_lineups_for_splints(opta_lineups, player_timing = player_timing)
 
-  # Prepare events (if provided)
+  # Prepare events (if provided) — pass prepared lineups so bench/subbed-off
+  # red cards are excluded from splint man-counts.
   events <- if (!is.null(opta_events)) {
-    prepare_opta_events_for_splints(opta_events, results)
+    prepare_opta_events_for_splints(opta_events, results, lineups = lineups)
   } else {
     NULL
   }
