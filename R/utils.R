@@ -22,7 +22,10 @@ opta_qualifier_is_red <- function(qualifier_json) {
   if (is.na(qualifier_json)) return(FALSE)
   parsed <- tryCatch(jsonlite::fromJSON(qualifier_json), error = function(e) NULL)
   if (is.null(parsed)) return(FALSE)
-  any(c("33", "32") %in% names(parsed))
+  qnames <- names(parsed)
+  # Exclude rescinded red cards (q244) and non-playing bench/touchline cards (q242)
+  if (any(c("244", "242") %in% qnames)) return(FALSE)
+  any(c("33", "32") %in% qnames)
 }
 
 

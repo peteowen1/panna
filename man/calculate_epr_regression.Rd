@@ -13,6 +13,8 @@ calculate_epr_regression(
   prior_strength = 5,
   tier_interaction = FALSE,
   league_offsets = NULL,
+  use_net_goals = FALSE,
+  control_man_adv = TRUE,
   verbose = FALSE
 )
 }
@@ -24,9 +26,11 @@ Recommended additional columns: \code{league} (or \code{competition}),
 \code{season_end_year}, \code{opp_def_rating} (continuous opponent
 defensive strength, e.g., from RAPM-derived team ratings).}
 
-\item{ref_date}{Snapshot date -- only matches strictly before this are used.}
+\item{ref_date}{Snapshot date (only matches strictly before this are used).}
 
-\item{decay}{Exponential decay constant in days for the time weight.}
+\item{decay}{Exponential time-constant in days for \code{exp(-days_since / decay)}.
+Note that the true half-life is \code{decay * log(2)} (e.g. \code{decay = 433} gives
+a 300-day half-life; legacy \code{decay = 900} gives a 623.8-day half-life).}
 
 \item{alpha}{glmnet mixing parameter (0 = pure ridge, recommended).}
 
@@ -57,6 +61,21 @@ before the regression runs, so \code{beta_player} is directly comparable
 across leagues. Leagues not present in the table are treated with a
 zero offset and a single warning is issued.}
 
+\item{use_net_goals}{Logical. If \code{TRUE}, read \code{ng_offensive} and
+\code{ng_defensive} (when present), resolve each player's modal
+non-Substitute position strictly before \code{ref_date}, and position-centre
+via \code{\link{ng_adjust_for_rating}} before fitting the ridge regression.
+Retires the inflated legacy EPV credit where \code{epr_defensive} and
+goalkeeper EPR were inverted. Default \code{FALSE} for backwards
+compatibility.}
+
+\item{control_man_adv}{Logical; if \code{TRUE} (default), includes
+unpenalized man-advantage exposure controls when \code{share_up} /
+\code{share_dn} (or \code{man_adv_share}) columns are present on
+\code{player_game_epv}. Strips the residual 11v10/10v11 volume surplus
+(+0.06 to +0.14 per 90 for attackers) from player EPR ratings while
+acting as a zero-overhead no-op when those columns are absent.}
+
 \item{verbose}{If TRUE, print step timings.}
 }
 \value{
@@ -70,13 +89,15 @@ skill (beta_player, returned as EPR) and league/opponent context effects.
 Uses exponential time-decay weighting on observations.
 }
 \seealso{
-Other epr: 
+Other epr:
 \code{\link{PANNA_EPR_WEIGHT}},
 \code{\link{PANNA_PSR_WEIGHT}},
-\code{\link{aggregate_player_game_epv}()},
-\code{\link{build_player_game_ratings}()},
-\code{\link{calculate_epr}()},
-\code{\link{calculate_epr_batch}()},
-\code{\link{player_value}()}
+\code{\link[=aggregate_player_game_epv]{aggregate_player_game_epv()}},
+\code{\link[=build_epr_from_net_goals]{build_epr_from_net_goals()}},
+\code{\link[=build_player_game_ratings]{build_player_game_ratings()}},
+\code{\link[=calculate_epr]{calculate_epr()}},
+\code{\link[=calculate_epr_batch]{calculate_epr_batch()}},
+\code{\link[=compute_player_man_adv_share]{compute_player_man_adv_share()}},
+\code{\link[=player_value]{player_value()}}
 }
 \concept{epr}

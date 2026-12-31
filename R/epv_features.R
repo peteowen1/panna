@@ -251,6 +251,15 @@ EPV_SIMPLE_FEATURE_COLS <- c(
   "league_id"
 )
 
+# EPV v2 simple feature set (15 features): adds strictly on-pitch, acting-team
+# POV man-advantage `red_card_diff` (opp_reds - own_reds, clipped [-2, 2]).
+# Validated on 2.39M 2025-26 Big-5 OOS actions (+18.8% OOS R^2, -84% 11v10
+# bias, -77% 10v11 bias). `abs_reds` and `score_diff` are deliberately excluded
+# (OOS ablation showed abs_reds hurts and score_diff proxies team strength).
+# EPV_SIMPLE_FEATURE_COLS (14 features) stays unchanged for backwards
+# compatibility with deployed v1 models and Cloudflare Worker inference.
+EPV_V2_FEATURE_COLS <- c(EPV_SIMPLE_FEATURE_COLS, "red_card_diff")
+
 # Action type encoding for simple features
 EPV_SIMPLE_ACTION_MAP <- c(
   "pass" = 1L, "cross" = 2L, "shot" = 3L, "take_on" = 4L,
@@ -278,10 +287,16 @@ EPV_LEAGUE_MAP <- c(
 #' @param spadl_actions SPADL actions data frame
 #' @param league League code (e.g., "ENG"). If NULL, uses \code{league} column
 #'   from spadl_actions if present, otherwise defaults to 0 (unknown).
+#' @param include_red_card Logical; if \code{TRUE}, appends the strictly
+#'   on-pitch acting-team POV man-advantage feature \code{red_card_diff}
+#'   (\code{opp_reds - own_reds}, clipped to \code{[-2, 2]}), producing the
+#'   15-feature \code{EPV_V2_FEATURE_COLS} schema. Default \code{FALSE}
+#'   preserves the 14-feature \code{EPV_SIMPLE_FEATURE_COLS} contract.
 #'
-#' @return Data frame with 16 EPV features plus match_id and action_id
+#' @return Data frame with 14 (or 15 when \code{include_red_card = TRUE}) EPV
+#'   features plus match_id and action_id
 #' @keywords internal
-create_epv_features_simple <- function(spadl_actions, league = NULL) {
+create_epv_features_simple <- function(spadl_actions, league = NULL, include_red_card = FALSE) {
   if (is.null(spadl_actions) || nrow(spadl_actions) == 0) {
     cli::cli_abort("No SPADL actions provided for feature creation")
   }
@@ -376,15 +391,73 @@ create_epv_features_simple <- function(spadl_actions, league = NULL) {
     dt[, league_id := 0L]
   }
 
+  # Optional EPV v2 red_card_diff (acting-team POV: opp_reds - own_reds in [-2, 2])
+  feature_cols <- EPV_SIMPLE_FEATURE_COLS
+  if (isTRUE(include_red_card)) {
+    feature_cols <- EPV_V2_FEATURE_COLS
+    if ("red_card_diff" %in% names(dt)) {
+      rcd <- as.integer(dt$red_card_diff)
+      rcd[is.na(rcd)] <- 0L
+      dt[, red_card_diff := pmin(pmax(rcd, -2L), 2L)]
+    } else if ("red_card_team_id" %in% names(dt)) {
+      # Derive acting-team POV man-advantage using each match's first team_id
+      # as reference (zero dependence on home_team_id; handles opponent taking
+      # the first post-red action and simultaneous ';' dismissals).
+      dt[, .t1 := as.character(team_id[!is.na(team_id)][1L]), by = match_id]
+      dt[, `:=`(.t1_inc = 0L, .t2_inc = 0L)]
+      rc_idx <- which(!is.na(dt$red_card_team_id) & nzchar(as.character(dt$red_card_team_id)))
+      if (length(rc_idx) > 0L) {
+        t1_vec <- dt$.t1[rc_idx]
+        rt_vec <- as.character(dt$red_card_team_id[rc_idx])
+        t1_inc <- integer(length(rc_idx))
+        t2_inc <- integer(length(rc_idx))
+        for (ii in seq_along(rc_idx)) {
+          tms <- strsplit(rt_vec[ii], ";", fixed = TRUE)[[1L]]
+          t1_inc[ii] <- sum(tms == t1_vec[ii])
+          t2_inc[ii] <- sum(tms != t1_vec[ii])
+        }
+        dt$.t1_inc[rc_idx] <- t1_inc
+        dt$.t2_inc[rc_idx] <- t2_inc
+      }
+      dt[, .t1_reds := cumsum(.t1_inc), by = match_id]
+      dt[, .t2_reds := cumsum(.t2_inc), by = match_id]
+      dt[, red_card_diff := data.table::fifelse(
+        as.character(team_id) == .t1,
+        .t2_reds - .t1_reds,
+        .t1_reds - .t2_reds
+      )]
+      dt[is.na(red_card_diff), red_card_diff := 0L]
+      dt[, red_card_diff := pmin(pmax(as.integer(red_card_diff), -2L), 2L)]
+      dt[, c(".t1", ".t1_inc", ".t2_inc", ".t1_reds", ".t2_reds") := NULL]
+    } else if ("red_card" %in% names(dt)) {
+      # Fallback when only red_card indicator exists (attributed to acting team)
+      dt[, .t1 := as.character(team_id[!is.na(team_id)][1L]), by = match_id]
+      dt[, .t1_inc := as.integer(!is.na(red_card) & red_card > 0L & as.character(team_id) == .t1)]
+      dt[, .t2_inc := as.integer(!is.na(red_card) & red_card > 0L & as.character(team_id) != .t1)]
+      dt[, .t1_reds := cumsum(.t1_inc), by = match_id]
+      dt[, .t2_reds := cumsum(.t2_inc), by = match_id]
+      dt[, red_card_diff := data.table::fifelse(
+        as.character(team_id) == .t1,
+        .t2_reds - .t1_reds,
+        .t1_reds - .t2_reds
+      )]
+      dt[is.na(red_card_diff), red_card_diff := 0L]
+      dt[, red_card_diff := pmin(pmax(as.integer(red_card_diff), -2L), 2L)]
+      dt[, c(".t1", ".t1_inc", ".t2_inc", ".t1_reds", ".t2_reds") := NULL]
+    } else {
+      dt[, red_card_diff := 0L]
+    }
+  }
+
   # Keep only feature columns + identifiers
-  keep_cols <- c("match_id", "action_id", EPV_SIMPLE_FEATURE_COLS)
+  keep_cols <- c("match_id", "action_id", feature_cols)
   out <- dt[, ..keep_cols]
 
   # Fill NAs with 0
-  numeric_cols <- EPV_SIMPLE_FEATURE_COLS
+  numeric_cols <- feature_cols
   data.table::setnafill(out, fill = 0, cols = numeric_cols)
 
-  cli::cli_alert_success("Created {length(EPV_SIMPLE_FEATURE_COLS)} simple features for {nrow(out)} actions")
+  cli::cli_alert_success("Created {length(feature_cols)} simple features for {nrow(out)} actions")
 
   as.data.frame(out)
 }

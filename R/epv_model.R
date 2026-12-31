@@ -325,14 +325,20 @@ fit_epv_model <- function(features,
   }
 
 
-  # Get feature columns -- check simple features first, then full
+  # Get feature columns -- check simple v2 (15 feats), then simple v1 (14 feats), then full
+  v2_available <- intersect(EPV_V2_FEATURE_COLS, names(features))
   simple_available <- intersect(EPV_SIMPLE_FEATURE_COLS, names(features))
-  if (length(simple_available) >= length(EPV_SIMPLE_FEATURE_COLS)) {
+  if (length(v2_available) >= length(EPV_V2_FEATURE_COLS)) {
+    available_cols <- v2_available
+    feature_mode_detected <- "simple_v2"
+  } else if (length(simple_available) >= length(EPV_SIMPLE_FEATURE_COLS)) {
     available_cols <- simple_available
+    feature_mode_detected <- "simple"
   } else {
     feature_cols <- get_epv_feature_cols(include_sequence = TRUE,
                                          n_prev = EPV_N_PREV)
     available_cols <- intersect(feature_cols, names(features))
+    feature_mode_detected <- "full"
   }
 
   if (length(available_cols) < 5) {
@@ -482,6 +488,7 @@ fit_epv_model <- function(features,
     panna_metadata = list(
       type = model_type,
       method = method,
+      feature_mode = feature_mode_detected,
       feature_cols = available_cols,
       n_actions = length(y),
       distribution = distribution,
@@ -524,13 +531,15 @@ predict_epv_probs <- function(model, features) {
   # 17-feature model (dx/dy/result_success) loaded against 14-feature code. The
   # 0-fill below would then silently score every action with those features = 0,
   # producing garbage (this shipped inflated EPV 2026-06-21). Refuse to score.
-  if (identical(model$panna_metadata$feature_mode %||% NA_character_, "simple")) {
-    extra <- setdiff(feature_cols, EPV_SIMPLE_FEATURE_COLS)
+  fmode <- model$panna_metadata$feature_mode %||% NA_character_
+  if (identical(fmode, "simple") || identical(fmode, "simple_v2")) {
+    allowed_cols <- if (identical(fmode, "simple_v2")) EPV_V2_FEATURE_COLS else EPV_SIMPLE_FEATURE_COLS
+    extra <- setdiff(feature_cols, allowed_cols)
     if (length(extra) > 0) {
       cli::cli_abort(c(
         "EPV model feature-contract MISMATCH -- refusing to score with a stale/wrong model.",
         "x" = "Model expects {length(feature_cols)} features incl. {.val {extra}} the current code does NOT emit.",
-        "i" = "Code emits {length(EPV_SIMPLE_FEATURE_COLS)} (EPV_SIMPLE_FEATURE_COLS) -- this looks like the pre-overhaul model.",
+        "i" = "Code emits {length(allowed_cols)} ({if (identical(fmode, 'simple_v2')) 'EPV_V2_FEATURE_COLS' else 'EPV_SIMPLE_FEATURE_COLS'}) -- this looks like a mismatched/pre-overhaul model.",
         "i" = "Use the clean model: pass {.code epv_model_override} or republish the clean model as default (see MODELS.md)."
       ))
     }

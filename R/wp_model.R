@@ -49,7 +49,7 @@
 #'
 #' @family possession chains
 #' @export
-add_red_card_to_chains <- function(chains, events) {
+add_red_card_to_chains <- function(chains, events, lineups = NULL) {
   dt <- data.table::copy(data.table::as.data.table(chains))
   # Default: no reds. Keeps callers simple -- create_wp_features then computes
   # red_card_diff == 0 for these matches (same as before, but now data-driven).
@@ -87,6 +87,34 @@ add_red_card_to_chains <- function(chains, events) {
     pid_chr <- as.character(reds$player_id)
     reds <- reds[!is.na(pid_chr) & nzchar(trimws(pid_chr))]
     if (nrow(reds) == 0L) return(dt[])
+  }
+
+  # Optional lineups filter: drop unused bench subs (minutes <= 0) or players
+  # already subbed off before the dismissal.
+  if (has_pid && !is.null(lineups) && nrow(lineups) > 0L &&
+      all(c("match_id", "player_id") %in% names(lineups))) {
+    lu <- data.table::as.data.table(lineups)
+    min_col <- intersect(c("minutes_played", "minutes"), names(lu))[1L]
+    if (!is.na(min_col)) {
+      lu_matches <- unique(as.character(lu$match_id))
+      lu_ok <- lu[!is.na(get(min_col)) & as.numeric(get(min_col)) > 0,
+                  .(match_id = as.character(match_id),
+                    .rc_pid = trimws(as.character(player_id)),
+                    .sub_off = if ("sub_off_minute" %in% names(lu)) as.numeric(sub_off_minute)
+                               else if ("off_minute" %in% names(lu)) as.numeric(off_minute)
+                               else NA_real_)]
+      lu_ok <- lu_ok[, .(.sub_off = if (all(is.na(.sub_off))) NA_real_ else max(.sub_off, na.rm = TRUE)),
+                     by = .(.mid_tmp = match_id, .rc_pid_tmp = .rc_pid)]
+      reds[, .rc_pid_tmp := trimws(as.character(player_id))]
+      reds[, .mid_tmp := as.character(match_id)]
+      reds[, `:=`(.in_lu_ok = FALSE, .sub_off = NA_real_)]
+      reds[lu_ok, on = .(.mid_tmp, .rc_pid_tmp), `:=`(.in_lu_ok = TRUE, .sub_off = i..sub_off)]
+      in_lu <- reds$.mid_tmp %chin% lu_matches
+      keep_rc <- !in_lu | (reds$.in_lu_ok & (is.na(reds$.sub_off) | reds$.sub_off == 0 | as.numeric(reds$minute) <= reds$.sub_off + 1.0))
+      reds <- reds[keep_rc]
+      reds[, c(".mid_tmp", ".rc_pid_tmp", ".in_lu_ok", ".sub_off") := NULL]
+      if (nrow(reds) == 0L) return(dt[])
+    }
   }
 
   # Card time on the SPADL clock: time_seconds = minute*60 + second.

@@ -4,7 +4,7 @@
 \alias{add_red_card_to_chains}
 \title{Attach a per-action red_card flag to possession chains (#93)}
 \usage{
-add_red_card_to_chains(chains, events)
+add_red_card_to_chains(chains, events, lineups = NULL)
 }
 \arguments{
 \item{chains}{Possession chains (output of \code{create_possession_chains()}).
@@ -40,7 +40,7 @@ the carded team nearest that card's time (matching the SPADL clock,
 exactly what \code{create_wp_features}' \code{cumsum()} logic expects.
 }
 \seealso{
-Other possession chains: 
-\code{\link{create_possession_chains}()}
+Other possession chains:
+\code{\link[=create_possession_chains]{create_possession_chains()}}
 }
 \concept{possession chains}

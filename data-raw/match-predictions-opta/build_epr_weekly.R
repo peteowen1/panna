@@ -216,6 +216,82 @@ t_log(sprintf("opponent lookup + join in %.1fs (NAs: %d/%d)",
               as.numeric(Sys.time()-t0, units="secs"),
               sum(is.na(gl$opp_team_id)), nrow(gl)))
 
+## --- 2b. Compute per-player man-advantage shares (share_up / share_dn) ---
+## Strips the residual 11v10/10v11 volume surplus (+0.06 to +0.14 per 90 for
+## attackers, validated on 2.39M Big-5 actions) inside calculate_epr_regression().
+## Uses opta_events.parquet + opta_lineups.parquet (on-pitch players only,
+## coach/bench/subbed-off reds excluded, 2nd-yellow double rows deduplicated).
+EPR_CONTROL_MAN_ADV <- if (exists("EPR_CONTROL_MAN_ADV", envir = globalenv(), inherits = FALSE)) {
+  isTRUE(get("EPR_CONTROL_MAN_ADV", envir = globalenv()))
+} else !identical(Sys.getenv("EPR_CONTROL_MAN_ADV", "1"), "0")
+
+ev_path <- "../pannadata/data/opta/opta_events.parquet"
+if (isTRUE(EPR_CONTROL_MAN_ADV) && file.exists(ev_path)) {
+  t0 <- Sys.time()
+  ev_rc <- as.data.table(read_parquet(
+    ev_path,
+    col_select = c("match_id", "event_type", "minute", "second", "team_id", "player_id")
+  ))[event_type %in% c("red_card", "second_yellow") &
+       !is.na(player_id) & nzchar(trimws(as.character(player_id)))]
+  ev_rc[, red_minute := as.numeric(minute) + ifelse(is.na(second), 0, as.numeric(second) / 60)]
+  ev_rc[, `:=`(match_id = as.character(match_id),
+               player_id = trimws(as.character(player_id)),
+               team_id = as.character(team_id))]
+  # Filter against lineups (played > 0 mins, not already subbed off before red)
+  lu_rc <- lu[!is.na(minutes_played) & as.numeric(minutes_played) > 0,
+              .(match_id = as.character(match_id),
+                player_id = trimws(as.character(player_id)),
+                .sub_off = as.numeric(sub_off_minute))]
+  lu_rc <- lu_rc[, .(.sub_off = if (all(is.na(.sub_off))) NA_real_ else max(.sub_off, na.rm = TRUE)),
+                 by = .(match_id, player_id)]
+  lu_mids <- unique(as.character(lu$match_id))
+  ev_rc[, `:=`(.in_lu_ok = FALSE, .sub_off = NA_real_)]
+  ev_rc[lu_rc, on = .(match_id, player_id), `:=`(.in_lu_ok = TRUE, .sub_off = i..sub_off)]
+  ev_rc <- ev_rc[!(match_id %chin% lu_mids) |
+                   (.in_lu_ok & (is.na(.sub_off) | .sub_off == 0 | red_minute <= .sub_off + 1.0))]
+  # Deduplicate second_yellow + red_card per (match_id, player_id)
+  setorder(ev_rc, match_id, player_id, red_minute)
+  ev_rc <- ev_rc[, .SD[1L], by = .(match_id, player_id)][, .(match_id, team_id, red_minute)]
+
+  # Build exact [on_minute, off_minute] intervals from lineups for rows in gl
+  lu_int <- lu[, .(
+    match_id = as.character(match_id),
+    player_id = as.character(player_id),
+    on_minute = fifelse(is_starter %in% TRUE, 0,
+                        fifelse(!is.na(sub_on_minute), as.numeric(sub_on_minute), 0)),
+    off_minute = fifelse(!is.na(sub_off_minute) & as.numeric(sub_off_minute) > 0,
+                         as.numeric(sub_off_minute),
+                         pmin(90, fifelse(is_starter %in% TRUE, 0,
+                                          fifelse(!is.na(sub_on_minute), as.numeric(sub_on_minute), 0)) +
+                                as.numeric(minutes_played)))
+  )]
+  lu_int <- unique(lu_int, by = c("match_id", "player_id"))
+  gl_int <- merge(gl[, .(match_id = as.character(match_id),
+                         player_id = as.character(player_id),
+                         team_id = as.character(team_id),
+                         minutes_played)],
+                  lu_int, by = c("match_id", "player_id"), all.x = TRUE)
+  gl_int[is.na(on_minute), on_minute := 0]
+  gl_int[is.na(off_minute), off_minute := pmin(as.numeric(minutes_played), 90)]
+
+  ma_shares <- compute_player_man_adv_share(gl_int, ev_rc)
+  n_before_ma <- nrow(gl)
+  gl <- merge(gl, ma_shares[, .(match_id, player_id, share_up, share_dn)],
+              by = c("match_id", "player_id"), all.x = TRUE)
+  stopifnot(nrow(gl) == n_before_ma)
+  gl[is.na(share_up), share_up := 0]
+  gl[is.na(share_dn), share_dn := 0]
+  t_log(sprintf("man-advantage shares joined in %.1fs: %s clean reds, %.2f%% rows with share_up>0, %.2f%% with share_dn>0",
+                as.numeric(Sys.time() - t0, units = "secs"),
+                format(nrow(ev_rc), big.mark = ","),
+                100 * mean(gl$share_up > 0),
+                100 * mean(gl$share_dn > 0)))
+  rm(ev_rc, lu_rc, lu_int, gl_int, ma_shares)
+} else {
+  t_log(sprintf("man-advantage shares skipped (enabled=%s, opta_events exists=%s)",
+                EPR_CONTROL_MAN_ADV, file.exists(ev_path)))
+}
+
 ## --- 3. Join opp_def_rating from team_season_strength ---
 t0 <- Sys.time()
 ts <- as.data.table(read_parquet("data-raw/cache-opta/team_season_strength.parquet"))

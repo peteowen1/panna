@@ -365,6 +365,12 @@ calculate_epr_batch <- function(player_game_epv, ref_dates, ...) {
 #'   before the regression runs, so \code{beta_player} is directly comparable
 #'   across leagues. Leagues not present in the table are treated with a
 #'   zero offset and a single warning is issued.
+#' @param control_man_adv Logical; if \code{TRUE} (default), includes
+#'   unpenalized man-advantage exposure controls when \code{share_up} /
+#'   \code{share_dn} (or \code{man_adv_share}) columns are present on
+#'   \code{player_game_epv}. Strips the residual 11v10/10v11 volume surplus
+#'   (+0.06 to +0.14 per 90 for attackers) from player EPR ratings while
+#'   acting as a zero-overhead no-op when those columns are absent.
 #' @family epr
 #' @export
 calculate_epr_regression <- function(player_game_epv,
@@ -376,6 +382,7 @@ calculate_epr_regression <- function(player_game_epv,
                                        tier_interaction = FALSE,
                                        league_offsets = NULL,
                                        use_net_goals = FALSE,
+                                       control_man_adv = TRUE,
                                        verbose = FALSE) {
   if (!requireNamespace("glmnet", quietly = TRUE)) {
     cli::cli_abort("Package {.pkg glmnet} required for calculate_epr_regression()")
@@ -595,6 +602,29 @@ calculate_epr_regression <- function(player_game_epv,
     X_list <- c(X_list, list(X_oe))
     pf <- c(pf, 0)                          # opponent-elo control unpenalized
   }
+
+  # Optional man-advantage exposure controls (share_up / share_dn or man_adv_share)
+  man_adv_cols <- character(0)
+  if (isTRUE(control_man_adv)) {
+    if (all(c("share_up", "share_dn") %in% names(dt))) {
+      man_adv_cols <- c("share_up", "share_dn")
+    } else if ("man_adv_share" %in% names(dt)) {
+      man_adv_cols <- "man_adv_share"
+    }
+    if (length(man_adv_cols) > 0L) {
+      ma_mat <- vapply(man_adv_cols, function(col) {
+        v <- as.numeric(dt[[col]])
+        v[!is.finite(v)] <- 0
+        v
+      }, numeric(n_obs))
+      if (is.null(dim(ma_mat))) ma_mat <- matrix(ma_mat, ncol = 1L)
+      colnames(ma_mat) <- man_adv_cols
+      X_ma <- Matrix::Matrix(ma_mat, sparse = TRUE)
+      X_list <- c(X_list, list(X_ma))
+      pf <- c(pf, rep(0, length(man_adv_cols)))  # man-adv exposure unpenalized
+      t_log(sprintf("man-advantage controls added: %s", paste(man_adv_cols, collapse = ", ")))
+    }
+  }
   X <- do.call(cbind, X_list)
 
   # ---- Optional Bayesian prior via "phantom" zero-y rows ----
@@ -646,6 +676,16 @@ calculate_epr_regression <- function(player_game_epv,
   # Player betas = positions 2..(n_player_cols+1) (after intercept)
   player_beta_off <- beta_off[2:(n_player_cols + 1L)]
   player_beta_def <- beta_def[2:(n_player_cols + 1L)]
+
+  # Extract unpenalized man-advantage covariate estimates (if included)
+  man_adv_coefs <- NULL
+  if (length(man_adv_cols) > 0L) {
+    ma_pos <- seq.int(length(beta_off) - length(man_adv_cols) + 1L, length(beta_off))
+    man_adv_coefs <- list(
+      off = stats::setNames(beta_off[ma_pos], man_adv_cols),
+      def = stats::setNames(beta_def[ma_pos], man_adv_cols)
+    )
+  }
 
   # Resolve player_name -> first occurrence
   name_lookup <- dt[, .(player_name = player_name[1]), by = player_id]
@@ -711,11 +751,13 @@ calculate_epr_regression <- function(player_game_epv,
 
     out_wide <- merge(out_wide, name_lookup, by = "player_id", all.x = TRUE)
     data.table::setorder(out_wide, -epr)
-    out_wide[, .(player_id, player_name,
+    res_final <- out_wide[, .(player_id, player_name,
                   epr, epr_offensive, epr_defensive,
                   epr_t1, epr_offensive_t1, epr_defensive_t1, wt_games_tier_t1, n_games_tier_t1,
                   epr_t2, epr_offensive_t2, epr_defensive_t2, wt_games_tier_t2, n_games_tier_t2,
                   n_games, wt_games)]
+    if (!is.null(man_adv_coefs)) attr(res_final, "man_adv_coefs") <- man_adv_coefs
+    res_final
   } else {
     # ---- Legacy single-beta output ----
     wt_by_player <- dt[, .(wt_games = sum(w, na.rm = TRUE),
@@ -730,9 +772,141 @@ calculate_epr_regression <- function(player_game_epv,
     out <- merge(out, name_lookup, by = "player_id", all.x = TRUE)
     out <- merge(out, wt_by_player, by = "player_id", all.x = TRUE)
     data.table::setorder(out, -epr)
-    out[, .(player_id, player_name, epr, epr_offensive, epr_defensive,
+    res_final <- out[, .(player_id, player_name, epr, epr_offensive, epr_defensive,
              n_games, wt_games)]
+    if (!is.null(man_adv_coefs)) attr(res_final, "man_adv_coefs") <- man_adv_coefs
+    res_final
   }
+}
+
+
+#' Compute Per-Player Match Man-Advantage Exposure Shares
+#'
+#' Calculates the exact fraction of each player's match minutes played with a
+#' man advantage (\code{share_up}, e.g., 11v10) and man disadvantage
+#' (\code{share_dn}, e.g., 10v11) from per-player match intervals and clean
+#' on-pitch red-card times. Output columns join directly onto
+#' \code{player_game_epv} for \code{\link{calculate_epr_regression}(...,
+#' control_man_adv = TRUE)}.
+#'
+#' @param game_logs Data frame or data.table with \code{match_id},
+#'   \code{player_id}, \code{team_id}, and either \code{on_minute} +
+#'   \code{off_minute} or \code{minutes_played} (in which case starters are
+#'   approximated as \code{[0, minutes_played]}).
+#' @param red_cards Data frame or data.table of clean on-pitch red cards with
+#'   \code{match_id}, \code{team_id} (the dismissed player's team), and
+#'   \code{red_minute} (or \code{minute}). Multiple dismissals in the same match
+#'   (including 10v10 reversals and 11v9) are handled exactly by interval
+#'   integration.
+#' @param default_match_end Fallback match end minute when \code{off_minute} is
+#'   not provided (default \code{90}).
+#'
+#' @return A data.table with columns \code{match_id}, \code{player_id},
+#'   \code{mins_up}, \code{mins_dn}, \code{share_up}, \code{share_dn}, and
+#'   \code{man_adv_share} (\code{share_up - share_dn}).
+#' @family epr
+#' @export
+compute_player_man_adv_share <- function(game_logs,
+                                         red_cards,
+                                         default_match_end = 90) {
+  gl <- data.table::as.data.table(game_logs)
+  req_gl <- c("match_id", "player_id", "team_id")
+  miss_gl <- setdiff(req_gl, names(gl))
+  if (length(miss_gl) > 0L) {
+    cli::cli_abort("compute_player_man_adv_share: game_logs missing {.field {miss_gl}}")
+  }
+
+  out <- gl[, .(
+    match_id = as.character(match_id),
+    player_id = as.character(player_id),
+    team_id = as.character(team_id)
+  )]
+  if (all(c("on_minute", "off_minute") %in% names(gl))) {
+    out[, `:=`(
+      .on  = as.numeric(gl$on_minute),
+      .off = as.numeric(gl$off_minute)
+    )]
+  } else {
+    min_col <- intersect(c("minutes_played", "minutes", "total_minutes"), names(gl))[1L]
+    if (is.na(min_col)) {
+      cli::cli_abort("compute_player_man_adv_share: game_logs needs on_minute/off_minute or minutes_played")
+    }
+    m_val <- pmax(as.numeric(gl[[min_col]]), 0)
+    out[, `:=`(.on = 0, .off = pmin(m_val, default_match_end))]
+  }
+  out[!is.finite(.on), .on := 0]
+  out[!is.finite(.off), .off := default_match_end]
+  out[, .dur := pmax(.off - .on, 0)]
+  out[, `:=`(mins_up = 0, mins_dn = 0)]
+
+  if (!is.null(red_cards) && nrow(red_cards) > 0L) {
+    rc <- data.table::as.data.table(red_cards)
+    min_rc <- intersect(c("red_minute", "minute"), names(rc))[1L]
+    if (!all(c("match_id", "team_id") %in% names(rc)) || is.na(min_rc)) {
+      cli::cli_abort("compute_player_man_adv_share: red_cards needs match_id, team_id, and red_minute (or minute)")
+    }
+    rc_clean <- rc[!is.na(match_id) & !is.na(team_id) & is.finite(as.numeric(get(min_rc))),
+                   .(match_id = as.character(match_id),
+                     rc_team  = as.character(team_id),
+                     rc_min   = as.numeric(get(min_rc)))]
+    rc_matches <- unique(rc_clean$match_id)
+    idx_rc_rows <- which(out$match_id %chin% rc_matches & out$.dur > 0)
+
+    if (length(idx_rc_rows) > 0L) {
+      # Group red cards by match_id for exact piecewise-constant integration
+      rc_split <- split(rc_clean, rc_clean$match_id)
+      row_split <- split(idx_rc_rows, out$match_id[idx_rc_rows])
+
+      for (mid in names(row_split)) {
+        r_m <- rc_split[[mid]]
+        if (is.null(r_m) || nrow(r_m) == 0L) next
+        rows_m <- row_split[[mid]]
+
+        max_off <- max(out$.off[rows_m], default_match_end, na.rm = TRUE)
+        cuts <- sort(unique(c(0, r_m$rc_min[r_m$rc_min >= 0 & r_m$rc_min < max_off], max_off)))
+        if (length(cuts) < 2L) next
+
+        # Precompute red-card counts per team on each interval [cuts[k], cuts[k+1]]
+        n_int <- length(cuts) - 1L
+        int_s <- cuts[seq_len(n_int)]
+        int_e <- cuts[seq_len(n_int) + 1L]
+
+        # Count dismissals strictly at or before int_s[k] for each team
+        rc_t <- r_m$rc_team
+        rc_m <- r_m$rc_min
+        p_on  <- out$.on[rows_m]
+        p_off <- out$.off[rows_m]
+        p_tm  <- out$team_id[rows_m]
+
+        m_up <- numeric(length(rows_m))
+        m_dn <- numeric(length(rows_m))
+
+        for (k in seq_len(n_int)) {
+          active <- which(rc_m <= int_s[k] + 1e-9)
+          if (length(active) == 0L) next
+          ov <- pmax(0, pmin(p_off, int_e[k]) - pmax(p_on, int_s[k]))
+          if (!any(ov > 0)) next
+          act_teams <- rc_t[active]
+          n_tot <- length(act_teams)
+          # For each player in rows_m, own_reds vs opp_reds
+          own_r <- vapply(p_tm, function(tm) sum(act_teams == tm), integer(1L))
+          opp_r <- n_tot - own_r
+          diff_r <- opp_r - own_r
+          m_up <- m_up + ifelse(diff_r > 0L, ov, 0)
+          m_dn <- m_dn + ifelse(diff_r < 0L, ov, 0)
+        }
+        out$mins_up[rows_m] <- m_up
+        out$mins_dn[rows_m] <- m_dn
+      }
+    }
+  }
+
+  out[, `:=`(
+    share_up = data.table::fifelse(.dur > 0, pmin(mins_up / .dur, 1), 0),
+    share_dn = data.table::fifelse(.dur > 0, pmin(mins_dn / .dur, 1), 0)
+  )]
+  out[, man_adv_share := share_up - share_dn]
+  out[, .(match_id, player_id, mins_up, mins_dn, share_up, share_dn, man_adv_share)]
 }
 
 

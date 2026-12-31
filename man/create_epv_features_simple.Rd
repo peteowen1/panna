@@ -4,16 +4,27 @@
 \alias{create_epv_features_simple}
 \title{Create Simple EPV Features}
 \usage{
-create_epv_features_simple(spadl_actions, league = NULL)
+create_epv_features_simple(
+  spadl_actions,
+  league = NULL,
+  include_red_card = FALSE
+)
 }
 \arguments{
 \item{spadl_actions}{SPADL actions data frame}
 
 \item{league}{League code (e.g., "ENG"). If NULL, uses \code{league} column
 from spadl_actions if present, otherwise defaults to 0 (unknown).}
+
+\item{include_red_card}{Logical; if \code{TRUE}, appends the strictly
+on-pitch acting-team POV man-advantage feature \code{red_card_diff}
+(\code{opp_reds - own_reds}, clipped to \code{[-2, 2]}), producing the
+15-feature \code{EPV_V2_FEATURE_COLS} schema. Default \code{FALSE}
+preserves the 14-feature \code{EPV_SIMPLE_FEATURE_COLS} contract.}
 }
 \value{
-Data frame with 16 EPV features plus match_id and action_id
+Data frame with 14 (or 15 when \code{include_red_card = TRUE}) EPV
+features plus match_id and action_id
 }
 \description{
 Builds a 14-feature PRE-ACTION STATE set for EPV prediction: spatial location,
