@@ -197,6 +197,14 @@ jobs:
           gh release download opta-latest --repo peteowen1/pannadata \
             --pattern "opta_lineups.parquet" --dir "$PD_OPTA"
 
+          echo "== opta_events for man-advantage EPR controls (opta-latest) =="
+          if gh release download opta-latest --repo peteowen1/pannadata \
+               --pattern "opta_events.parquet" --dir "$PD_OPTA" 2>/dev/null; then
+            echo "  downloaded (share_up / share_dn man-advantage controls available)"
+          else
+            echo "  opta_events.parquet not found — man-advantage controls skipped"
+          fi
+
           echo "== existing opta_epr_weekly for incremental reuse (opta-latest) =="
           if gh release download opta-latest --repo peteowen1/pannadata \
                --pattern "opta_epr_weekly.parquet" --dir "$PD_OPTA" 2>/dev/null; then

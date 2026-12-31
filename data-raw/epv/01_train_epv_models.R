@@ -31,6 +31,12 @@ if (!exists("MIN_SEASON_END_YEAR")) {
 # EPV method: "goal" (multinomial) or "xg" (regression on signed next-shot xG)
 EPV_METHOD <- "xg"
 
+# EPV v2 opt-in red-card feature (15 features: EPV_V2_FEATURE_COLS).
+# Default FALSE preserves the 14-feature contract expected by the live
+# Cloudflare Worker until lockstep Worker deployment adds acting-team POV
+# red_card_diff to worker/src/wp-model.js.
+if (!exists("EPV_INCLUDE_RED_CARD")) EPV_INCLUDE_RED_CARD <- FALSE
+
 # XGBoost parameters
 XGB_PARAMS <- list(
   nrounds = 1000,
@@ -143,6 +149,9 @@ for (league in LEAGUES) {
       # Run the full chain + label pipeline on just this chunk. Free each
       # intermediate as soon as the next one is built.
       chains_chunk <- create_possession_chains(spadl_chunk)
+      if (isTRUE(EPV_INCLUDE_RED_CARD)) {
+        chains_chunk <- add_red_card_to_chains(chains_chunk, events, lineups = lineups)
+      }
       rm(spadl_chunk); gc(verbose = FALSE)
 
       outcomes_chunk <- classify_chain_outcomes(chains_chunk)
@@ -255,7 +264,9 @@ for (i in seq_along(chunk_files)) {
   data.table::setorder(chunk_dt, match_id, period_id, time_seconds, action_id)
 
   # EPV features (must be created on full chunk because of per-match lags)
-  epv_features_chunk <- create_epv_features_simple(chunk_dt) |> data.table::as.data.table()
+  epv_features_chunk <- create_epv_features_simple(
+    chunk_dt, include_red_card = isTRUE(EPV_INCLUDE_RED_CARD)
+  ) |> data.table::as.data.table()
   if (nrow(chunk_dt) > 0) {
     n_take <- min(epv_target_per_chunk, nrow(chunk_dt))
     sample_idx <- sample(nrow(chunk_dt), n_take)
@@ -358,8 +369,10 @@ epv_model <- fit_epv_model(epv_features, spadl_labeled,
                             early_stopping_rounds = XGB_PARAMS$early_stopping_rounds,
                             verbose = XGB_PARAMS$verbose)
 
-# Tag model metadata for simple feature mode
-epv_model$panna_metadata$feature_mode <- "simple"
+# Tag model metadata for simple feature mode (preserve simple_v2 if fit_epv_model detected 15 feats)
+if (is.null(epv_model$panna_metadata$feature_mode)) {
+  epv_model$panna_metadata$feature_mode <- if (isTRUE(EPV_INCLUDE_RED_CARD)) "simple_v2" else "simple"
+}
 
 metric_name <- if (EPV_METHOD == "goal") "mlogloss" else "rmse"
 cli_alert_success("EPV Model: best iter={epv_model$best_nrounds}, {metric_name}={round(epv_model$best_metric, 4)} [{round(as.numeric(difftime(Sys.time(), t0, units='mins')), 1)}m]")
