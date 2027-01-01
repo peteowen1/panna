@@ -907,3 +907,9 @@ utils::globalVariables(c(
   "w_obs", ".on", ".off", ".dur", "mins_up", "mins_dn", "share_up", "share_dn",
   "man_adv_share", "rc_team", "rc_min"
 ))
+
+# Strictly causal T-60m Confirmed-XI shock overlay (R/xi_shock_overlay.R)
+utils::globalVariables(c(
+  "tp", ".snap_cutoff", "snapshot_date", "gk_gsaa_eb", "gsaa", "xgot_faced",
+  ".post_cum_gsaa", ".post_cum_n", "n_st", "xi_pids"
+))
