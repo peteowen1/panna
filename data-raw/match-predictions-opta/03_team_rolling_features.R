@@ -142,12 +142,115 @@ rolling_team <- compute_team_rolling_features(.form_names(played), windows = ROL
 message(sprintf("  Rolling features: %d matches, %d columns",
                 nrow(rolling_team), ncol(rolling_team) - 1))
 
-# 6b. Compute Joint Opponent-Adjusted Team Strength (B_M0: 0.70*xG + 0.30*Goals) ----
+# 6b. Compute Joint Opponent-Adjusted Team Strength (B_M0 clean penalty target) ----
 # Strictly causal monthly walk-forward Poisson Ridge (halflife=365d, lam=10).
-# Validated on 2024-2026 top-10 European OOS (-0.00218 PNLL / -0.00203 1X2 LL
-# on top of all 248 existing features, p < 0.0001). Column names (home_joint_*,
-# away_joint_*, joint_*_diff) are mirror_match_rows()-safe.
+# Base B_M0 validated on 2024-2026 top-10 European OOS (-0.00218 PNLL /
+# -0.00203 1X2 LL on top of all 248 existing features, p < 0.0001). Clean
+# penalty target (0.70*npxG + 0.30*npG + 0.50*(PENALTY_XG*pens)) adds a further
+# -0.000242 Euro-10 1X2 LL (p = 0.0037) / -0.000123 PNLL with 0 extra params
+# by removing binary penalty-conversion noise while retaining half-weighted
+# penalty-winning/conceding signal. Column names (home_joint_*, away_joint_*,
+# joint_*_diff) are mirror_match_rows()-safe.
+#
+# Enrich played_for_joint ONLY (dropped immediately below; never persisted to
+# 01/03/04 caches) with non-penalty xG, penalties taken, and penalty goals:
+#   1. Primary: opta_xmetrics_bymatch.parquet (panna's own xG model; already
+#      excludes penalty-shootout kicks and own goals).
+#   2. Fallback: opta_shot_events.parquet (minute <= 120, excluding shootout-like
+#      >= 4 pen team-matches) when xmetrics_bymatch is absent.
+#   3. Graceful no-op when neither file is on disk (falls back to 0.70*xG + 0.30*G).
 message("  Computing walk-forward joint Poisson team strength...")
+played_for_joint <- local({
+  pj <- played_for_joint
+  has_pen_cols <- all(c("home_npxg", "away_npxg", "home_pens", "away_pens",
+                        "home_pen_goals", "away_pen_goals") %in% names(pj))
+  if (!has_pen_cols &&
+      all(c("home_team_id", "away_team_id") %in% names(pj)) &&
+      requireNamespace("arrow", quietly = TRUE)) {
+    opta_dir <- tryCatch(opta_data_dir(), error = function(e) NULL)
+    xmb_path <- if (!is.null(opta_dir)) file.path(opta_dir, "opta_xmetrics_bymatch.parquet") else ""
+    se_path  <- if (!is.null(opta_dir)) file.path(opta_dir, "opta_shot_events.parquet") else ""
+    pen_agg <- NULL
+    pen_src <- NULL
+
+    if (nzchar(xmb_path) && file.exists(xmb_path)) {
+      pen_agg <- tryCatch({
+        xmb <- data.table::as.data.table(arrow::read_parquet(
+          xmb_path,
+          col_select = c("match_id", "team_id", "xg", "npxg", "penalty_goals")
+        ))
+        agg <- xmb[!is.na(team_id), .(
+          npxg      = sum(npxg, na.rm = TRUE),
+          pen_goals = as.numeric(sum(penalty_goals, na.rm = TRUE)),
+          pen_xg    = sum(pmax(xg - npxg, 0), na.rm = TRUE)
+        ), by = .(match_id, team_id)]
+        agg[, pens := pmax(round(pen_xg / PENALTY_XG), pen_goals)]
+        agg[, pen_xg := NULL]
+        rm(xmb)
+        tryCatch(arrow::default_memory_pool()$ReleaseUnused(), error = function(e) NULL)
+        agg
+      }, error = function(e) {
+        message(sprintf("  NOTE: clean penalty target skipped opta_xmetrics_bymatch.parquet (%s)",
+                        conditionMessage(e)))
+        NULL
+      })
+      if (!is.null(pen_agg)) pen_src <- "opta_xmetrics_bymatch.parquet"
+    }
+
+    if (is.null(pen_agg) && nzchar(se_path) && file.exists(se_path)) {
+      pen_agg <- tryCatch({
+        se <- data.table::as.data.table(arrow::read_parquet(
+          se_path,
+          col_select = c("match_id", "team_id", "situation", "is_goal", "xg", "minute")
+        ))
+        se <- se[!is.na(team_id) & (is.na(minute) | minute <= 120)]
+        agg <- se[, .(
+          npxg      = sum(data.table::fifelse(situation != "Penalty" & !is.na(xg), xg, 0)),
+          pens      = as.numeric(sum(situation == "Penalty", na.rm = TRUE)),
+          pen_goals = as.numeric(sum(situation == "Penalty" & !is.na(is_goal) & is_goal, na.rm = TRUE))
+        ), by = .(match_id, team_id)]
+        # Guard against 90' cup shootouts lacking period_id in shot_events
+        bad_mids <- unique(agg[pens >= 4, match_id])
+        if (length(bad_mids) > 0L) agg <- agg[!(match_id %chin% bad_mids)]
+        rm(se)
+        tryCatch(arrow::default_memory_pool()$ReleaseUnused(), error = function(e) NULL)
+        agg
+      }, error = function(e) {
+        message(sprintf("  NOTE: clean penalty target skipped opta_shot_events.parquet (%s)",
+                        conditionMessage(e)))
+        NULL
+      })
+      if (!is.null(pen_agg)) pen_src <- "opta_shot_events.parquet"
+    }
+
+    if (!is.null(pen_agg) && nrow(pen_agg) > 0L) {
+      k_agg <- paste(pen_agg$match_id, pen_agg$team_id)
+      ih <- match(paste(pj$match_id, pj$home_team_id), k_agg)
+      ia <- match(paste(pj$match_id, pj$away_team_id), k_agg)
+
+      pj$home_npxg      <- pen_agg$npxg[ih]
+      pj$away_npxg      <- pen_agg$npxg[ia]
+      pj$home_pens      <- pen_agg$pens[ih]
+      pj$away_pens      <- pen_agg$pens[ia]
+      pj$home_pen_goals <- pen_agg$pen_goals[ih]
+      pj$away_pen_goals <- pen_agg$pen_goals[ia]
+
+      if (identical(pen_src, "opta_shot_events.parquet")) {
+        has_any <- !is.na(ih) | !is.na(ia)
+        for (col in c("home_npxg", "away_npxg", "home_pens", "away_pens",
+                      "home_pen_goals", "away_pen_goals")) {
+          pj[[col]][has_any & is.na(pj[[col]])] <- 0
+        }
+      }
+
+      n_clean <- sum(!is.na(pj$home_npxg) & !is.na(pj$away_npxg) &
+                     !is.na(pj$home_pens) & !is.na(pj$away_pens))
+      message(sprintf("  Clean penalty target inputs (%s): %d/%d played matches (%.1f%%)",
+                      pen_src, n_clean, nrow(pj), 100 * n_clean / max(nrow(pj), 1L)))
+    }
+  }
+  pj
+})
 upcoming_raw <- fixture_results[fixture_results$match_status != "Played", ]
 joint_res <- compute_walkforward_team_strength(
   played   = .form_names(played_for_joint),
@@ -156,6 +259,8 @@ joint_res <- compute_walkforward_team_strength(
   min_train_matches = 200L,
   target = "blend",
   xg_weight = 0.70,
+  pen_weight = 0.50,
+  pen_xg = PENALTY_XG,
   halflife_days = 365,
   lambda_team = 10.0,
   verbose = TRUE

@@ -11,6 +11,8 @@ compute_walkforward_team_strength(
   min_train_matches = 200L,
   target = "blend",
   xg_weight = 0.7,
+  pen_weight = 0.5,
+  pen_xg = PENALTY_XG,
   halflife_days = 365,
   lambda_team = 10,
   lambda_fe = 2,
@@ -22,7 +24,9 @@ compute_walkforward_team_strength(
 \item{played}{Data frame of played matches with \code{match_id},
 \code{match_date}, \code{league}, \code{home_team}, \code{away_team},
 \code{home_goals}, \code{away_goals} (and optional \code{home_xg},
-\code{away_xg}, \code{is_neutral_venue}).}
+\code{away_xg}, \code{home_npxg}, \code{away_npxg}, \code{home_pens},
+\code{away_pens}, \code{home_pen_goals}, \code{away_pen_goals},
+\code{home_np_goals}, \code{away_np_goals}, \code{is_neutral_venue}).}
 
 \item{upcoming}{Optional data frame of upcoming fixtures with
 \code{match_id}, \code{league}, \code{home_team}, \code{away_team} (and
@@ -36,7 +40,7 @@ all played matches.}
 walk-forward predictions (default \code{200L}). Earlier matches receive
 \code{NA_real_}.}
 
-\item{target, xg_weight, halflife_days, lambda_team, lambda_fe, lambda_cov}{Passed directly to \code{\link{fit_joint_team_strength}}.}
+\item{target, xg_weight, pen_weight, pen_xg, halflife_days, lambda_team, lambda_fe, lambda_cov}{Passed directly to \code{\link{fit_joint_team_strength}}.}
 
 \item{verbose}{Logical; emit progress summary (default \code{FALSE}).}
 }

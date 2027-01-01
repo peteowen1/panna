@@ -144,3 +144,132 @@ test_that("compute_walkforward_team_strength has zero future leakage and is mirr
   expect_equal(mir$joint_def_diff, -scored$joint_def_diff)
   expect_equal(mir$joint_net_diff, -scored$joint_net_diff)
 })
+
+test_that("fit_joint_team_strength clean penalty target removes binary penalty-conversion noise", {
+  df_base <- make_synth_matches(n_rounds = 10L, seed = 101L)
+  # Construct explicit non-penalty components + penalties
+  df_scored <- df_base
+  df_scored$home_npxg <- df_base$home_xg
+  df_scored$away_npxg <- df_base$away_xg
+  pen_rows <- seq(1L, nrow(df_base), by = 3L)
+  df_scored$home_pens <- ifelse(seq_len(nrow(df_base)) %in% pen_rows, 1L, 0L)
+  df_scored$away_pens <- 0L
+  df_scored$home_pen_goals <- df_scored$home_pens
+  df_scored$away_pen_goals <- 0L
+  # Total goals = non-penalty goals + penalty goals
+  df_scored$home_goals <- df_base$home_goals + df_scored$home_pen_goals
+  df_scored$home_xg <- df_scored$home_npxg + df_scored$home_pens * 0.76
+
+  # Identical match history EXCEPT every penalty was MISSED (pen_goals = 0, pens = 1)
+  df_missed <- df_scored
+  df_missed$home_pen_goals <- 0L
+  df_missed$home_goals <- df_base$home_goals
+
+  fit_scored <- panna::fit_joint_team_strength(
+    df_scored, target = "blend", xg_weight = 0.70, pen_weight = 0.50, pen_xg = 0.76, lambda_team = 5.0
+  )
+  fit_missed <- panna::fit_joint_team_strength(
+    df_missed, target = "blend", xg_weight = 0.70, pen_weight = 0.50, pen_xg = 0.76, lambda_team = 5.0
+  )
+
+  # Identical target y -> identical mu0, fe, att, def, cov (zero conversion noise!)
+  expect_identical(fit_scored$n_clean_pen_obs, as.integer(2L * nrow(df_base)))
+  expect_equal(fit_scored$mu0, fit_missed$mu0, tolerance = 1e-12)
+  expect_equal(fit_scored$att, fit_missed$att, tolerance = 1e-12)
+  expect_equal(fit_scored$def, fit_missed$def, tolerance = 1e-12)
+  expect_equal(fit_scored$cov, fit_missed$cov, tolerance = 1e-12)
+  # Only goal_scale differs because total observed goals differ between scored vs missed
+  expect_gt(fit_scored$goal_scale, fit_missed$goal_scale)
+
+  # Exact formula equivalence: passing pre-blended target as target = "xg" matches
+  # 0.70*npxG + 0.30*npG + 0.50*(0.76*pens) bit-for-bit on theta
+  df_exact <- df_scored
+  df_exact$home_npxg <- 0.70 * df_scored$home_npxg +
+    0.30 * pmax(df_scored$home_goals - df_scored$home_pen_goals, 0) +
+    0.50 * (0.76 * df_scored$home_pens)
+  df_exact$away_npxg <- 0.70 * df_scored$away_npxg +
+    0.30 * pmax(df_scored$away_goals - df_scored$away_pen_goals, 0) +
+    0.50 * (0.76 * df_scored$away_pens)
+  fit_exact <- panna::fit_joint_team_strength(
+    df_exact, target = "xg", prefer_npxg = TRUE, lambda_team = 5.0
+  )
+  expect_equal(fit_scored$mu0, fit_exact$mu0, tolerance = 1e-12)
+  expect_equal(fit_scored$att, fit_exact$att, tolerance = 1e-12)
+  expect_equal(fit_scored$def, fit_exact$def, tolerance = 1e-12)
+  expect_equal(fit_scored$goal_scale, fit_exact$goal_scale, tolerance = 1e-12)
+
+  # Equivalent when specifying home_np_goals/away_np_goals instead of home_pen_goals/away_pen_goals
+  df_npg <- df_scored
+  df_npg$home_np_goals <- df_base$home_goals
+  df_npg$away_np_goals <- df_base$away_goals
+  df_npg$home_pen_goals <- NULL
+  df_npg$away_pen_goals <- NULL
+  fit_npg <- panna::fit_joint_team_strength(
+    df_npg, target = "blend", xg_weight = 0.70, pen_weight = 0.50, pen_xg = 0.76, lambda_team = 5.0
+  )
+  expect_equal(fit_npg$att, fit_scored$att, tolerance = 1e-12)
+  expect_equal(fit_npg$def, fit_scored$def, tolerance = 1e-12)
+})
+
+test_that("fit_joint_team_strength falls back row-by-row when penalty columns are NA or absent", {
+  df <- make_synth_matches(n_rounds = 8L, seed = 202L)
+
+  # Absent penalty columns -> bit-for-bit identical regardless of pen_weight/pen_xg
+  fit_a <- panna::fit_joint_team_strength(df, target = "blend", xg_weight = 0.70, pen_weight = 0.50)
+  fit_b <- panna::fit_joint_team_strength(df, target = "blend", xg_weight = 0.70, pen_weight = 0.00, pen_xg = 0.50)
+  expect_identical(fit_a$n_clean_pen_obs, 0L)
+  expect_equal(fit_a$mu0, fit_b$mu0, tolerance = 0)
+  expect_equal(fit_a$att, fit_b$att, tolerance = 0)
+  expect_equal(fit_a$def, fit_b$def, tolerance = 0)
+  expect_equal(fit_a$goal_scale, fit_b$goal_scale, tolerance = 0)
+
+  # All-NA penalty columns -> bit-for-bit identical to absent penalty columns
+  df_na <- df
+  df_na$home_npxg <- NA_real_
+  df_na$away_npxg <- NA_real_
+  df_na$home_pens <- NA_real_
+  df_na$away_pens <- NA_real_
+  df_na$home_pen_goals <- NA_real_
+  df_na$away_pen_goals <- NA_real_
+  fit_na <- panna::fit_joint_team_strength(df_na, target = "blend", xg_weight = 0.70, pen_weight = 0.50)
+  expect_identical(fit_na$n_clean_pen_obs, 0L)
+  expect_equal(fit_na$att, fit_a$att, tolerance = 0)
+  expect_equal(fit_na$def, fit_a$def, tolerance = 0)
+
+  # Mixed rows: half clean-penalty, quarter xG fallback (NA pens), quarter goals fallback (NA npxg & xG)
+  df_mix <- df
+  n <- nrow(df_mix)
+  idx_clean <- seq_len(n) <= floor(n / 2)
+  idx_xg_fb <- seq_len(n) > floor(n / 2) & seq_len(n) <= floor(3 * n / 4)
+  idx_g_fb  <- seq_len(n) > floor(3 * n / 4)
+
+  df_mix$home_npxg <- ifelse(idx_clean, df$home_xg, NA_real_)
+  df_mix$away_npxg <- ifelse(idx_clean, df$away_xg, NA_real_)
+  df_mix$home_pens <- ifelse(idx_clean, 0, NA_real_)
+  df_mix$away_pens <- ifelse(idx_clean, 0, NA_real_)
+  df_mix$home_pen_goals <- ifelse(idx_clean, 0, NA_real_)
+  df_mix$away_pen_goals <- ifelse(idx_clean, 0, NA_real_)
+  df_mix$home_xg[idx_g_fb] <- NA_real_
+  df_mix$away_xg[idx_g_fb] <- NA_real_
+
+  fit_mix <- panna::fit_joint_team_strength(df_mix, target = "blend", xg_weight = 0.70, pen_weight = 0.50)
+  expect_true(fit_mix$converged)
+  expect_identical(fit_mix$n_clean_pen_obs, as.integer(2L * sum(idx_clean)))
+
+  # With 0 pens and npxg == xg on idx_clean, fit_mix must match df with idx_g_fb xG set to NA
+  df_ref <- df
+  df_ref$home_xg[idx_g_fb] <- NA_real_
+  df_ref$away_xg[idx_g_fb] <- NA_real_
+  fit_ref <- panna::fit_joint_team_strength(df_ref, target = "blend", xg_weight = 0.70)
+  expect_equal(fit_mix$att, fit_ref$att, tolerance = 1e-12)
+  expect_equal(fit_mix$def, fit_ref$def, tolerance = 1e-12)
+
+  # compute_walkforward_team_strength forwards pen_weight & pen_xg cleanly
+  wf_clean <- panna::compute_walkforward_team_strength(
+    played = df_mix, step_days = 30L, min_train_matches = 60L,
+    pen_weight = 0.50, pen_xg = 0.76
+  )
+  expect_equal(wf_clean$final_fit$pen_weight, 0.50)
+  expect_equal(wf_clean$final_fit$pen_xg, 0.76)
+  expect_identical(wf_clean$final_fit$n_clean_pen_obs, as.integer(2L * sum(idx_clean)))
+})
