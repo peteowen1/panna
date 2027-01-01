@@ -2,9 +2,13 @@
 # =====================================================
 # Fits exponential-time-decayed Poisson Ridge attack & defense ratings via
 # sparse Newton-IRLS. Supports both:
-#   - Match-level blended target (B_M0: 0.70*xG + 0.30*Goals, default) --
-#     OOS-validated across 2024-2026 top-10 European leagues (-0.00218 PNLL /
-#     -0.00203 1X2 LL on top of all 248 existing features, p < 0.0001).
+#   - Match-level blended target (B_M0: 0.70*npxG + 0.30*npG + 0.50*(PENALTY_XG*pens)
+#     when non-penalty + penalty columns are present, falling back row-by-row to
+#     0.70*xG + 0.30*Goals or Goals) -- base B_M0 OOS-validated across 2024-2026
+#     top-10 European leagues (-0.00218 PNLL / -0.00203 1X2 LL on top of all 248
+#     existing features, p < 0.0001); clean penalty target adds a further
+#     -0.000242 Euro-10 1X2 LL (p = 0.0037) / -0.000123 PNLL with 0 extra params
+#     by eliminating binary penalty-conversion noise.
 #   - Splint-level 11v11 red-card-adjusted target (B_M1: splint_mode = TRUE) --
 #     adds net_players and abs_reds covariates so attack/defense parameters
 #     represent pure 11v11 strength (strongest in the top-10% red-card tail).
@@ -33,19 +37,33 @@
 #'   \code{splint_mode = TRUE}). Required columns: \code{match_date},
 #'   \code{league}, \code{home_team}, \code{away_team}, \code{home_goals},
 #'   \code{away_goals}. Optional columns: \code{home_xg}, \code{away_xg},
-#'   \code{home_npxg}, \code{away_npxg}, \code{is_neutral_venue},
-#'   \code{duration}. In \code{splint_mode = TRUE}, also uses
+#'   \code{home_npxg}, \code{away_npxg}, \code{home_pens}, \code{away_pens},
+#'   \code{home_pen_goals}, \code{away_pen_goals}, \code{home_np_goals},
+#'   \code{away_np_goals}, \code{is_neutral_venue}, \code{duration}. In
+#'   \code{splint_mode = TRUE}, also uses
 #'   \code{n_players_home}/\code{n_players_away} (or \code{n_home}/\code{n_away}).
 #' @param ref_date Reference date for exponential time decay (defaults to
 #'   \code{max(match_date) + 1}). Rows with \code{match_date > ref_date} are
 #'   not filtered automatically unless \code{strict_before_ref = TRUE}.
-#' @param target Response target: \code{"blend"} (default,
-#'   \code{xg_weight * xG + (1 - xg_weight) * goals}, falling back to goals
-#'   where xG is NA), \code{"goals"}, or \code{"xg"}.
+#' @param target Response target: \code{"blend"} (default), \code{"goals"}, or
+#'   \code{"xg"}. When \code{target = "blend"} and \code{prefer_npxg = TRUE}
+#'   with non-penalty + penalty columns present (\code{home_npxg}/\code{away_npxg},
+#'   \code{home_pens}/\code{away_pens}, and \code{home_pen_goals}/\code{away_pen_goals}
+#'   or \code{home_np_goals}/\code{away_np_goals}), computes the clean penalty
+#'   target \code{xg_weight * npxG + (1 - xg_weight) * np_goals + pen_weight * (pen_xg * pens)},
+#'   falling back row-by-row to \code{xg_weight * xG + (1 - xg_weight) * goals}
+#'   (or \code{goals} where xG is NA).
 #' @param xg_weight Weight on xG in \code{target = "blend"} (default \code{0.70}).
+#' @param pen_weight Weight on expected penalty value (\code{pen_xg * pens}) in
+#'   the clean penalty \code{target = "blend"} formula (default \code{0.50}).
+#'   Only applied on rows where non-penalty xG, non-penalty goals, and penalty
+#'   counts are all finite.
+#' @param pen_xg Expected goals per penalty kick used in the clean penalty
+#'   target (default \code{\link{PENALTY_XG}} = \code{0.7694}).
 #' @param prefer_npxg Logical; when \code{TRUE} (default), prefers
 #'   \code{home_npxg}/\code{away_npxg} over \code{home_xg}/\code{away_xg} when
-#'   present and non-NA.
+#'   present and non-NA, and enables the clean penalty target when penalty
+#'   columns are provided.
 #' @param halflife_days Exponential decay half-life in days (default \code{365}).
 #' @param lambda_team Ridge penalty on team attack and defense parameters
 #'   (default \code{10.0}).
@@ -76,6 +94,8 @@ fit_joint_team_strength <- function(data,
                                     ref_date = NULL,
                                     target = c("blend", "goals", "xg"),
                                     xg_weight = 0.70,
+                                    pen_weight = 0.50,
+                                    pen_xg = PENALTY_XG,
                                     prefer_npxg = TRUE,
                                     halflife_days = 365,
                                     lambda_team = 10.0,
@@ -172,15 +192,51 @@ fit_joint_team_strength <- function(data,
   }
   y_xg <- pmax(c(h_xg, a_xg), 0)
 
+  # Optional clean non-penalty + penalty inputs for B_M0 clean penalty target:
+  #   y = xg_weight * npxG + (1 - xg_weight) * np_goals + pen_weight * (pen_xg * pens)
+  y_npxg <- if (all(c("home_npxg", "away_npxg") %in% names(dt))) {
+    pmax(c(as.numeric(dt$home_npxg), as.numeric(dt$away_npxg)), 0)
+  } else {
+    rep(NA_real_, 2L * n_in)
+  }
+  y_pens <- if (all(c("home_pens", "away_pens") %in% names(dt))) {
+    pmax(c(as.numeric(dt$home_pens), as.numeric(dt$away_pens)), 0)
+  } else {
+    rep(NA_real_, 2L * n_in)
+  }
+  y_npg <- rep(NA_real_, 2L * n_in)
+  if (all(c("home_np_goals", "away_np_goals") %in% names(dt))) {
+    y_npg <- pmax(c(as.numeric(dt$home_np_goals), as.numeric(dt$away_np_goals)), 0)
+  }
+  if (all(c("home_pen_goals", "away_pen_goals") %in% names(dt))) {
+    y_pg <- pmax(c(as.numeric(dt$home_pen_goals), as.numeric(dt$away_pen_goals)), 0)
+    y_npg_fb <- pmax(y_goals - y_pg, 0)
+    y_npg <- ifelse(is.na(y_npg) | !is.finite(y_npg), y_npg_fb, y_npg)
+  }
+
+  use_clean_pen <- rep(FALSE, 2L * n_in)
   y <- if (target == "goals") {
     y_goals
   } else if (target == "xg") {
     ifelse(is.na(y_xg) | !is.finite(y_xg), y_goals, y_xg)
   } else {
-    # blend: 0.70*xG + 0.30*goals, falling back to goals where xG is unavailable
-    ifelse(is.na(y_xg) | !is.finite(y_xg),
-           y_goals,
-           xg_weight * y_xg + (1 - xg_weight) * y_goals)
+    # blend: clean penalty target when npxg + np_goals/pen_goals + pens are finite,
+    # falling back row-by-row to 0.70*xG + 0.30*goals (or goals where xG is NA).
+    y_blend_base <- ifelse(
+      is.na(y_xg) | !is.finite(y_xg),
+      y_goals,
+      xg_weight * y_xg + (1 - xg_weight) * y_goals
+    )
+    if (isTRUE(prefer_npxg) &&
+        length(pen_weight) == 1L && is.finite(pen_weight) &&
+        length(pen_xg) == 1L && is.finite(pen_xg)) {
+      use_clean_pen <- is.finite(y_npxg) & is.finite(y_npg) & is.finite(y_pens)
+    }
+    ifelse(
+      use_clean_pen,
+      pmax(xg_weight * y_npxg + (1 - xg_weight) * y_npg + pen_weight * (pen_xg * y_pens), 0),
+      y_blend_base
+    )
   }
 
   # Time-decay weights
@@ -386,6 +442,9 @@ fit_joint_team_strength <- function(data,
     ref_date        = ref_date,
     target          = target,
     xg_weight       = xg_weight,
+    pen_weight      = pen_weight,
+    pen_xg          = pen_xg,
+    n_clean_pen_obs = as.integer(sum(use_clean_pen)),
     halflife_days   = halflife_days,
     lambda_team     = lambda_team,
     lambda_fe       = lambda_fe,
@@ -504,7 +563,9 @@ predict_joint_team_goals <- function(fit,
 #' @param played Data frame of played matches with \code{match_id},
 #'   \code{match_date}, \code{league}, \code{home_team}, \code{away_team},
 #'   \code{home_goals}, \code{away_goals} (and optional \code{home_xg},
-#'   \code{away_xg}, \code{is_neutral_venue}).
+#'   \code{away_xg}, \code{home_npxg}, \code{away_npxg}, \code{home_pens},
+#'   \code{away_pens}, \code{home_pen_goals}, \code{away_pen_goals},
+#'   \code{home_np_goals}, \code{away_np_goals}, \code{is_neutral_venue}).
 #' @param upcoming Optional data frame of upcoming fixtures with
 #'   \code{match_id}, \code{league}, \code{home_team}, \code{away_team} (and
 #'   optional \code{is_neutral_venue}), scored from \code{final_fit} fitted on
@@ -514,7 +575,7 @@ predict_joint_team_goals <- function(fit,
 #' @param min_train_matches Minimum played matches required before emitting
 #'   walk-forward predictions (default \code{200L}). Earlier matches receive
 #'   \code{NA_real_}.
-#' @param target,xg_weight,halflife_days,lambda_team,lambda_fe,lambda_cov
+#' @param target,xg_weight,pen_weight,pen_xg,halflife_days,lambda_team,lambda_fe,lambda_cov
 #'   Passed directly to \code{\link{fit_joint_team_strength}}.
 #' @param verbose Logical; emit progress summary (default \code{FALSE}).
 #'
@@ -535,6 +596,8 @@ compute_walkforward_team_strength <- function(played,
                                               min_train_matches = 200L,
                                               target = "blend",
                                               xg_weight = 0.70,
+                                              pen_weight = 0.50,
+                                              pen_xg = PENALTY_XG,
                                               halflife_days = 365,
                                               lambda_team = 10.0,
                                               lambda_fe = 2.0,
@@ -610,6 +673,8 @@ compute_walkforward_team_strength <- function(played,
         ref_date          = d0,
         target            = target,
         xg_weight         = xg_weight,
+        pen_weight        = pen_weight,
+        pen_xg            = pen_xg,
         halflife_days     = halflife_days,
         lambda_team       = lambda_team,
         lambda_fe         = lambda_fe,
@@ -652,6 +717,8 @@ compute_walkforward_team_strength <- function(played,
     ref_date          = final_ref,
     target            = target,
     xg_weight         = xg_weight,
+    pen_weight        = pen_weight,
+    pen_xg            = pen_xg,
     halflife_days     = halflife_days,
     lambda_team       = lambda_team,
     lambda_fe         = lambda_fe,

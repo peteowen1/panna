@@ -9,6 +9,8 @@ fit_joint_team_strength(
   ref_date = NULL,
   target = c("blend", "goals", "xg"),
   xg_weight = 0.7,
+  pen_weight = 0.5,
+  pen_xg = PENALTY_XG,
   prefer_npxg = TRUE,
   halflife_days = 365,
   lambda_team = 10,
@@ -26,23 +28,39 @@ fit_joint_team_strength(
 \code{splint_mode = TRUE}). Required columns: \code{match_date},
 \code{league}, \code{home_team}, \code{away_team}, \code{home_goals},
 \code{away_goals}. Optional columns: \code{home_xg}, \code{away_xg},
-\code{home_npxg}, \code{away_npxg}, \code{is_neutral_venue},
-\code{duration}. In \code{splint_mode = TRUE}, also uses
+\code{home_npxg}, \code{away_npxg}, \code{home_pens}, \code{away_pens},
+\code{home_pen_goals}, \code{away_pen_goals}, \code{home_np_goals},
+\code{away_np_goals}, \code{is_neutral_venue}, \code{duration}. In
+\code{splint_mode = TRUE}, also uses
 \code{n_players_home}/\code{n_players_away} (or \code{n_home}/\code{n_away}).}
 
 \item{ref_date}{Reference date for exponential time decay (defaults to
 \code{max(match_date) + 1}). Rows with \code{match_date > ref_date} are
 not filtered automatically unless \code{strict_before_ref = TRUE}.}
 
-\item{target}{Response target: \code{"blend"} (default,
-\code{xg_weight * xG + (1 - xg_weight) * goals}, falling back to goals
-where xG is NA), \code{"goals"}, or \code{"xg"}.}
+\item{target}{Response target: \code{"blend"} (default), \code{"goals"}, or
+\code{"xg"}. When \code{target = "blend"} and \code{prefer_npxg = TRUE}
+with non-penalty + penalty columns present (\code{home_npxg}/\code{away_npxg},
+\code{home_pens}/\code{away_pens}, and \code{home_pen_goals}/\code{away_pen_goals}
+or \code{home_np_goals}/\code{away_np_goals}), computes the clean penalty
+target \code{xg_weight * npxG + (1 - xg_weight) * np_goals + pen_weight * (pen_xg * pens)},
+falling back row-by-row to \code{xg_weight * xG + (1 - xg_weight) * goals}
+(or \code{goals} where xG is NA).}
 
 \item{xg_weight}{Weight on xG in \code{target = "blend"} (default \code{0.70}).}
 
+\item{pen_weight}{Weight on expected penalty value (\code{pen_xg * pens}) in
+the clean penalty \code{target = "blend"} formula (default \code{0.50}).
+Only applied on rows where non-penalty xG, non-penalty goals, and penalty
+counts are all finite.}
+
+\item{pen_xg}{Expected goals per penalty kick used in the clean penalty
+target (default \code{\link{PENALTY_XG}} = \code{0.7694}).}
+
 \item{prefer_npxg}{Logical; when \code{TRUE} (default), prefers
 \code{home_npxg}/\code{away_npxg} over \code{home_xg}/\code{away_xg} when
-present and non-NA.}
+present and non-NA, and enables the clean penalty target when penalty
+columns are provided.}
 
 \item{halflife_days}{Exponential decay half-life in days (default \code{365}).}
 
