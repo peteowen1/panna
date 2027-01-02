@@ -174,8 +174,8 @@ OPTA_TYPE_NAMES <- c(
   "84" = "Deleted After Review",          # n~10.8k; non-located. Every row carries q436 (pre-review type);
                                           # EPL 2023-26: 283 rows, q436 = 16 (Goal) on 139 = VAR-cancelled goals
                                           # (football-docs opta-truth.json, community-checked; checked 2026-11-27)
-  "90" = "Injury Stoppage",               # qualifier 41 (injury); (0, 0), names the injured player; 2025+ feeds
-  "91" = "Injury Resume"                  # play restarting after 90; (0, 0)
+  "90" = "Player Off Pitch (Temp)",       # q41 (injury) or q488 (kit/blood); (0, 0), names the player leaving for treatment; 2026-27+ feeds
+  "91" = "Player Re-enters Pitch"         # player returns from temporary off-pitch treatment; (0, 0)
 )
 
 # Non-gameplay event type_ids to filter out
@@ -208,7 +208,7 @@ OPTA_NON_GAMEPLAY_TYPES <- c(
   80L,  # Chance Missed - redundant with shot data
   53L,  # Chance Missed (alternate) - redundant with shot data
   # Unknown/rare types with no clear gameplay contribution
-  20L,  # Unknown
+  20L,  # Player Retired - injury after all subs exhausted (extracted separately in man_count.R)
   58L,  # Unknown
   59L,  # Unknown
   60L,  # Unknown
@@ -219,10 +219,10 @@ OPTA_NON_GAMEPLAY_TYPES <- c(
   # ("Pre-retrain fix"), measured 2026-09-25 on ENG2 2026-27.
   69L,  # Failed To Block - GER 2015-17 only; dropped like 45/67 (50/50s) rather than
         #   blamed, since no other feed tags it (Pete, 2026-09-25)
-  90L,  # Injury stoppage (qualifier 41), always at (0, 0): scored as if the ball were
-        #   at the injured player's own corner flag, it paid him +0.02 a time and
-        #   moved 259 of the 274 actions around it
-  91L   # Play resumes after an injury, always at (0, 0)
+  90L,  # Player temporarily off pitch for treatment (q41/q488), always at (0, 0):
+        #   extracted into man-count intervals via extract_man_count_intervals(); dropped from
+        #   SPADL gameplay actions because scoring (0, 0) as own corner flag paid +0.02 a time
+  91L   # Player re-enters pitch after treatment, always at (0, 0)
 )
 
 

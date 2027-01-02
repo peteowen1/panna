@@ -797,9 +797,16 @@ calculate_epr_regression <- function(player_game_epv,
 #'   \code{match_id}, \code{team_id} (the dismissed player's team), and
 #'   \code{red_minute} (or \code{minute}). Multiple dismissals in the same match
 #'   (including 10v10 reversals and 11v9) are handled exactly by interval
-#'   integration.
+#'   integration. May be \code{NULL} when \code{man_intervals} is supplied.
 #' @param default_match_end Fallback match end minute when \code{off_minute} is
 #'   not provided (default \code{90}).
+#' @param man_intervals Optional interval table from
+#'   \code{\link{extract_man_count_intervals}} (with \code{match_id},
+#'   \code{team_id}, \code{start_time_seconds}, \code{end_time_seconds}, and
+#'   optionally \code{player_id}). When supplied, integrates exact
+#'   piecewise-constant exposure across permanent red cards, \code{type_id == 20}
+#'   retirements, and finite-duration \code{type_id == 90 -> 91} treatment
+#'   spells with per-player deduplication.
 #'
 #' @return A data.table with columns \code{match_id}, \code{player_id},
 #'   \code{mins_up}, \code{mins_dn}, \code{share_up}, \code{share_dn}, and
@@ -807,8 +814,9 @@ calculate_epr_regression <- function(player_game_epv,
 #' @family epr
 #' @export
 compute_player_man_adv_share <- function(game_logs,
-                                         red_cards,
-                                         default_match_end = 90) {
+                                         red_cards = NULL,
+                                         default_match_end = 90,
+                                         man_intervals = NULL) {
   gl <- data.table::as.data.table(game_logs)
   req_gl <- c("match_id", "player_id", "team_id")
   miss_gl <- setdiff(req_gl, names(gl))
@@ -839,7 +847,78 @@ compute_player_man_adv_share <- function(game_logs,
   out[, .dur := pmax(.off - .on, 0)]
   out[, `:=`(mins_up = 0, mins_dn = 0)]
 
-  if (!is.null(red_cards) && nrow(red_cards) > 0L) {
+  if (!is.null(man_intervals) && nrow(man_intervals) > 0L) {
+    iv <- data.table::as.data.table(man_intervals)
+    req_iv <- c("match_id", "team_id", "start_time_seconds", "end_time_seconds")
+    miss_iv <- setdiff(req_iv, names(iv))
+    if (length(miss_iv) > 0L) {
+      cli::cli_abort("compute_player_man_adv_share: man_intervals missing {.field {miss_iv}}")
+    }
+    iv_clean <- iv[!is.na(match_id) & !is.na(team_id) & is.finite(as.numeric(start_time_seconds)),
+                   .(match_id = as.character(match_id),
+                     iv_team  = as.character(team_id),
+                     iv_pid   = if ("player_id" %in% names(iv)) as.character(player_id) else NA_character_,
+                     s_min    = as.numeric(start_time_seconds) / 60,
+                     e_min    = as.numeric(end_time_seconds) / 60)]
+    iv_matches <- unique(iv_clean$match_id)
+    idx_iv_rows <- which(out$match_id %chin% iv_matches & out$.dur > 0)
+
+    if (length(idx_iv_rows) > 0L) {
+      iv_split <- split(iv_clean, iv_clean$match_id)
+      row_split <- split(idx_iv_rows, out$match_id[idx_iv_rows])
+
+      for (mid in names(row_split)) {
+        iv_m <- iv_split[[mid]]
+        if (is.null(iv_m) || nrow(iv_m) == 0L) next
+        rows_m <- row_split[[mid]]
+
+        max_off <- max(out$.off[rows_m], default_match_end, na.rm = TRUE)
+        s_vec <- pmax(0, pmin(iv_m$s_min, max_off))
+        e_vec <- ifelse(is.finite(iv_m$e_min), pmax(s_vec, pmin(iv_m$e_min, max_off)), max_off)
+        keep_iv <- e_vec > s_vec + 1e-9
+        if (!any(keep_iv)) next
+        s_vec <- s_vec[keep_iv]
+        e_vec <- e_vec[keep_iv]
+        iv_t  <- iv_m$iv_team[keep_iv]
+        iv_p  <- iv_m$iv_pid[keep_iv]
+        iv_pk <- ifelse(!is.na(iv_p) & nzchar(iv_p),
+                        paste0(iv_t, "|", iv_p),
+                        paste0(iv_t, "|#", seq_along(iv_t)))
+
+        cuts <- sort(unique(c(0, s_vec, e_vec, max_off)))
+        if (length(cuts) < 2L) next
+
+        n_int <- length(cuts) - 1L
+        int_s <- cuts[seq_len(n_int)]
+        int_e <- cuts[seq_len(n_int) + 1L]
+        int_mid <- 0.5 * (int_s + int_e)
+
+        p_on  <- out$.on[rows_m]
+        p_off <- out$.off[rows_m]
+        p_tm  <- out$team_id[rows_m]
+
+        m_up <- numeric(length(rows_m))
+        m_dn <- numeric(length(rows_m))
+
+        for (k in seq_len(n_int)) {
+          active <- which(s_vec <= int_mid[k] & e_vec >= int_mid[k])
+          if (length(active) == 0L) next
+          ov <- pmax(0, pmin(p_off, int_e[k]) - pmax(p_on, int_s[k]))
+          if (!any(ov > 0)) next
+          u_keep <- !duplicated(iv_pk[active])
+          act_teams <- iv_t[active[u_keep]]
+          n_tot <- length(act_teams)
+          own_r <- vapply(p_tm, function(tm) sum(act_teams == tm), integer(1L))
+          opp_r <- n_tot - own_r
+          diff_r <- opp_r - own_r
+          m_up <- m_up + ifelse(diff_r > 0L, ov, 0)
+          m_dn <- m_dn + ifelse(diff_r < 0L, ov, 0)
+        }
+        out$mins_up[rows_m] <- m_up
+        out$mins_dn[rows_m] <- m_dn
+      }
+    }
+  } else if (!is.null(red_cards) && nrow(red_cards) > 0L) {
     rc <- data.table::as.data.table(red_cards)
     min_rc <- intersect(c("red_minute", "minute"), names(rc))[1L]
     if (!all(c("match_id", "team_id") %in% names(rc)) || is.na(min_rc)) {

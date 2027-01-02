@@ -4,7 +4,12 @@
 \alias{compute_player_man_adv_share}
 \title{Compute Per-Player Match Man-Advantage Exposure Shares}
 \usage{
-compute_player_man_adv_share(game_logs, red_cards, default_match_end = 90)
+compute_player_man_adv_share(
+  game_logs,
+  red_cards = NULL,
+  default_match_end = 90,
+  man_intervals = NULL
+)
 }
 \arguments{
 \item{game_logs}{Data frame or data.table with \code{match_id},
@@ -16,10 +21,18 @@ approximated as \code{[0, minutes_played]}).}
 \code{match_id}, \code{team_id} (the dismissed player's team), and
 \code{red_minute} (or \code{minute}). Multiple dismissals in the same match
 (including 10v10 reversals and 11v9) are handled exactly by interval
-integration.}
+integration. May be \code{NULL} when \code{man_intervals} is supplied.}
 
 \item{default_match_end}{Fallback match end minute when \code{off_minute} is
 not provided (default \code{90}).}
+
+\item{man_intervals}{Optional interval table from
+\code{\link{extract_man_count_intervals}} (with \code{match_id},
+\code{team_id}, \code{start_time_seconds}, \code{end_time_seconds}, and
+optionally \code{player_id}). When supplied, integrates exact
+piecewise-constant exposure across permanent red cards, \code{type_id == 20}
+retirements, and finite-duration \code{type_id == 90 -> 91} treatment
+spells with per-player deduplication.}
 }
 \value{
 A data.table with columns \code{match_id}, \code{player_id},

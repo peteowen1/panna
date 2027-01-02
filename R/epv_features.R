@@ -292,11 +292,19 @@ EPV_LEAGUE_MAP <- c(
 #'   (\code{opp_reds - own_reds}, clipped to \code{[-2, 2]}), producing the
 #'   15-feature \code{EPV_V2_FEATURE_COLS} schema. Default \code{FALSE}
 #'   preserves the 14-feature \code{EPV_SIMPLE_FEATURE_COLS} contract.
+#' @param use_man_diff Logical; when \code{include_red_card = TRUE} and a
+#'   precomputed \code{man_diff} column from \code{\link{add_man_count_to_chains}}
+#'   is present (combining red cards, \code{type_id == 20} injury retirements,
+#'   and \code{type_id == 90 -> 91} temporary treatment spells), use \code{man_diff}
+#'   as the acting-team POV man-advantage feature in \code{red_card_diff}.
+#'   Default \code{FALSE} preserves exact red-card-only v2 behavior.
 #'
 #' @return Data frame with 14 (or 15 when \code{include_red_card = TRUE}) EPV
 #'   features plus match_id and action_id
 #' @keywords internal
-create_epv_features_simple <- function(spadl_actions, league = NULL, include_red_card = FALSE) {
+create_epv_features_simple <- function(spadl_actions, league = NULL,
+                                       include_red_card = FALSE,
+                                       use_man_diff = FALSE) {
   if (is.null(spadl_actions) || nrow(spadl_actions) == 0) {
     cli::cli_abort("No SPADL actions provided for feature creation")
   }
@@ -391,11 +399,15 @@ create_epv_features_simple <- function(spadl_actions, league = NULL, include_red
     dt[, league_id := 0L]
   }
 
-  # Optional EPV v2 red_card_diff (acting-team POV: opp_reds - own_reds in [-2, 2])
+  # Optional EPV v2 man-advantage feature (acting-team POV in [-2, 2])
   feature_cols <- EPV_SIMPLE_FEATURE_COLS
   if (isTRUE(include_red_card)) {
     feature_cols <- EPV_V2_FEATURE_COLS
-    if ("red_card_diff" %in% names(dt)) {
+    if (isTRUE(use_man_diff) && "man_diff" %in% names(dt)) {
+      md <- as.integer(dt$man_diff)
+      md[is.na(md)] <- 0L
+      dt[, red_card_diff := pmin(pmax(md, -2L), 2L)]
+    } else if ("red_card_diff" %in% names(dt)) {
       rcd <- as.integer(dt$red_card_diff)
       rcd[is.na(rcd)] <- 0L
       dt[, red_card_diff := pmin(pmax(rcd, -2L), 2L)]

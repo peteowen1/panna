@@ -538,10 +538,13 @@ create_wp_features <- function(spadl_with_epv, match_results = NULL,
                      "is_home", "is_second_half", "is_extra_time", "is_goal")
   if ("wp_label" %in% names(dt)) feature_cols <- c(feature_cols, "wp_label")
 
-  # Keep additional columns needed for WPA computation and chain joins (original_event_id)
+  # Keep additional columns needed for WPA computation and chain joins (original_event_id).
+  # Preserve man-count columns (perm_man_diff / temp_man_diff / man_diff) if present
+  # on chains for diagnostics, while keeping WP's red_card_diff strictly permanent.
   keep_cols <- intersect(
     c(feature_cols, "red_cards_home", "red_cards_away",
       "red_card", "red_card_team_id", "red_card_player_id",
+      "perm_man_diff", "temp_man_diff", "man_diff",
       "original_event_id", "result", "home_team_id",
       "receiver_player_id", "receiver_player_name",
       "receiver_team_id", "player_credit", "epv_delta"),
