@@ -637,6 +637,8 @@ utils::globalVariables(c(
   "perm_man_diff",
   "temp_man_diff",
   "man_diff",
+  "gk_red_diff",
+  "is_gk",
   "start_period_id",
   "start_time_seconds",
   "end_period_id",

@@ -32,15 +32,17 @@ add_man_count_to_chains(
 treatment spells (default \code{TRUE}).}
 }
 \value{
-A copy of \code{chains} (as \code{data.table}) with three integer
-acting-team POV columns clipped to \code{[-2L, 2L]}:
+A copy of \code{chains} (as \code{data.table}) with four integer
+acting-team POV columns:
 \itemize{
   \item \code{perm_man_diff}: \code{opp_perm_down - own_perm_down}
-    (red cards + \code{type_id == 20} retirements)
+    (red cards + \code{type_id == 20} retirements, clipped to \code{[-2L, 2L]})
   \item \code{temp_man_diff}: \code{opp_temp_down - own_temp_down}
-    (temporary \code{90 -> 91/18/20/30} treatment spells only)
+    (temporary \code{90 -> 91/18/20/30} treatment spells only, clipped to \code{[-2L, 2L]})
   \item \code{man_diff}: total instantaneous on-pitch advantage
-    (\code{opp_total_down - own_total_down}, per-player deduplicated)
+    (\code{opp_total_down - own_total_down}, per-player deduplicated, clipped to \code{[-2L, 2L]})
+  \item \code{gk_red_diff}: \code{opp_gk_perm_down - own_gk_perm_down}
+    (permanent goalkeeper red cards / retirements, clipped to \code{[-1L, 1L]})
 }
 The extracted interval table is attached as \code{attr(out, "man_count_intervals")}.
 }

@@ -72,7 +72,8 @@ extract_man_count_intervals <- function(events,
     end_period_id = integer(0),
     end_time_seconds = numeric(0),
     end_reason = character(0),
-    qualifier_type = character(0)
+    qualifier_type = character(0),
+    is_gk = logical(0)
   )
 
   if (is.null(events) || nrow(events) == 0L) return(empty_dt)
@@ -152,7 +153,8 @@ extract_man_count_intervals <- function(events,
             end_period_id = 99L,
             end_time_seconds = Inf,
             end_reason = "match_end",
-            qualifier_type = "red_card"
+            qualifier_type = "red_card",
+            is_gk = FALSE
           )]
           parts[[length(parts) + 1L]] <- rc_dt[, names(empty_dt), with = FALSE]
         }
@@ -190,7 +192,8 @@ extract_man_count_intervals <- function(events,
           end_period_id = 99L,
           end_time_seconds = Inf,
           end_reason = "match_end",
-          qualifier_type = "retired"
+          qualifier_type = "retired",
+          is_gk = FALSE
         )]
         parts[[length(parts) + 1L]] <- ret_dt[, names(empty_dt), with = FALSE]
       }
@@ -304,7 +307,8 @@ extract_man_count_intervals <- function(events,
             end_period_id = per_i,
             end_time_seconds = end_t,
             end_reason = end_r,
-            qualifier_type = qtype
+            qualifier_type = qtype,
+            is_gk = FALSE
           )
         }
       }
@@ -316,6 +320,39 @@ extract_man_count_intervals <- function(events,
 
   if (length(parts) == 0L) return(empty_dt)
   out <- data.table::rbindlist(parts, use.names = TRUE)
+
+  # Flag goalkeeper exits (red cards or retirements):
+  # (1) From lineups position ("Goalkeeper" / "GK") when available
+  if (!is.null(lineups) && nrow(lineups) > 0L &&
+      all(c("match_id", "player_id", "position") %in% names(lineups))) {
+    lu_gk <- data.table::as.data.table(lineups)[
+      grepl("goalkeeper|^gk$", as.character(position), ignore.case = TRUE),
+      .(match_id = as.character(match_id), player_id = trimws(as.character(player_id)))
+    ]
+    lu_gk <- unique(lu_gk[!is.na(player_id) & nzchar(player_id)])
+    if (nrow(lu_gk) > 0L) {
+      out[lu_gk, on = .(match_id, player_id), is_gk := TRUE]
+    }
+  }
+  # (2) Fallback signal from Opta type_id == 22 ("Player Becomes Goalkeeper")
+  # when an outfield player goes in goal within [-60s, +300s] of a permanent exit
+  ev22 <- ev[as.integer(type_id) == 22L]
+  if (nrow(ev22) > 0L) {
+    t22 <- data.table::data.table(
+      match_id = as.character(ev22$match_id),
+      team_id = as.character(ev22$team_id),
+      t22_sec = as.numeric(ev22$minute) * 60 + (if (has_sec) as.numeric(ev22$second) else 0)
+    )[is.finite(t22_sec)]
+    for (r22 in seq_len(nrow(t22))) {
+      hit <- which(out$is_permanent &
+                     out$match_id == t22$match_id[r22] &
+                     out$team_id == t22$team_id[r22] &
+                     (t22$t22_sec[r22] - out$start_time_seconds) >= -60 &
+                     (t22$t22_sec[r22] - out$start_time_seconds) <= 300)
+      if (length(hit) > 0L) out$is_gk[hit] <- TRUE
+    }
+  }
+
   data.table::setorder(out, match_id, start_period_id, start_time_seconds, reason)
   out[]
 }
@@ -367,7 +404,8 @@ add_man_count_to_chains <- function(chains,
   dt[, `:=`(
     perm_man_diff = 0L,
     temp_man_diff = 0L,
-    man_diff = 0L
+    man_diff = 0L,
+    gk_red_diff = 0L
   )]
 
   intervals <- extract_man_count_intervals(
@@ -397,6 +435,7 @@ add_man_count_to_chains <- function(chains,
   perm_out <- dt$perm_man_diff
   temp_out <- dt$temp_man_diff
   tot_out  <- dt$man_diff
+  gk_out   <- dt$gk_red_diff
 
   for (mid in names(row_split)) {
     iv_m <- iv_split[[mid]]
@@ -437,6 +476,7 @@ add_man_count_to_chains <- function(chains,
     iv_tm   <- iv_m$team_id
     iv_pid  <- iv_m$player_id
     iv_perm <- iv_m$is_permanent
+    iv_gk   <- iv_m$is_gk %in% TRUE
     # Player key for dedup (falls back to interval index when player_id is NA)
     iv_pkey <- ifelse(!is.na(iv_pid) & nzchar(iv_pid),
                       paste0(iv_tm, "|", iv_pid),
@@ -448,14 +488,22 @@ add_man_count_to_chains <- function(chains,
       tm_r <- r_tm[ii]
       if (is.na(tm_r) || !nzchar(tm_r)) next
 
-      # Permanent count (deduped by player)
+      # Permanent count (deduped by player) + GK-red indicator
       p_cols <- cols[iv_perm[cols]]
       if (length(p_cols) > 0L) {
         p_keep <- !duplicated(iv_pkey[p_cols])
-        p_tms <- iv_tm[p_cols[p_keep]]
+        p_sel <- p_cols[p_keep]
+        p_tms <- iv_tm[p_sel]
         own_p <- sum(p_tms == tm_r)
         opp_p <- length(p_tms) - own_p
         perm_out[rows_m[ii]] <- max(-2L, min(2L, as.integer(opp_p - own_p)))
+        gk_sel <- p_sel[iv_gk[p_sel]]
+        if (length(gk_sel) > 0L) {
+          gk_tms <- iv_tm[gk_sel]
+          own_gk <- sum(gk_tms == tm_r)
+          opp_gk <- length(gk_tms) - own_gk
+          gk_out[rows_m[ii]] <- max(-1L, min(1L, as.integer(opp_gk - own_gk)))
+        }
       }
 
       # Temporary count (deduped by player, excluding players already permanently down)
@@ -486,7 +534,8 @@ add_man_count_to_chains <- function(chains,
   dt[, `:=`(
     perm_man_diff = perm_out,
     temp_man_diff = temp_out,
-    man_diff = tot_out
+    man_diff = tot_out,
+    gk_red_diff = gk_out
   )]
   dt[]
 }

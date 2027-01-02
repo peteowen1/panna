@@ -268,10 +268,23 @@ EPV_SIMPLE_ACTION_MAP <- c(
 )
 
 # League encoding for simple features (0 = unknown)
+# v1 (15 leagues) stays frozen for deployed v1 models & Worker parity.
 EPV_LEAGUE_MAP <- c(
   "ENG" = 1L, "ESP" = 2L, "GER" = 3L, "ITA" = 4L, "FRA" = 5L,
   "NED" = 6L, "POR" = 7L, "TUR" = 8L, "ENG2" = 9L, "SCO" = 10L,
   "UCL" = 11L, "UEL" = 12L, "UECL" = 13L, "WC" = 14L, "EURO" = 15L
+)
+
+# Extended league map for EPV v2 retrains (preserves IDs 1-15 identically and
+# assigns stable IDs to every remaining competition in OPTA_LEAGUES).
+EPV_LEAGUE_MAP_V2 <- c(
+  EPV_LEAGUE_MAP,
+  "BEL" = 16L, "BRA" = 17L, "AUS" = 18L, "TUN" = 19L, "MLS" = 20L,
+  "MEX" = 21L, "ARG" = 22L, "SAU" = 23L, "CAFCL" = 24L, "LIB" = 25L,
+  "SUD" = 26L, "CCC" = 27L, "LGC" = 28L, "ACLE" = 29L, "CWC" = 30L,
+  "AFCON" = 31L, "COPA" = 32L, "GOLD" = 33L, "ACUP" = 34L, "GULF" = 35L,
+  "WCQ_UEFA" = 36L, "WCQ_CONMEBOL" = 37L, "WCQ_CAF" = 38L, "WCQ_AFC" = 39L,
+  "EUROQ" = 40L, "AFCONQ" = 41L, "ACUPQ" = 42L, "NL" = 43L, "INTL_FR" = 44L
 )
 
 
@@ -304,6 +317,11 @@ EPV_LEAGUE_MAP <- c(
 #'   stoppage-aware \code{time_remaining} and \code{time_in_half_remaining}
 #'   instead of clamping to 0 at 45'/90'. Default \code{FALSE} preserves exact
 #'   deployed feature behavior.
+#' @param league_map Named integer vector mapping league codes to integer IDs.
+#'   Defaults to \code{EPV_LEAGUE_MAP} (15 leagues) when \code{include_red_card = FALSE}
+#'   and \code{EPV_LEAGUE_MAP_V2} (all 44 Opta competitions) when \code{NULL} and
+#'   \code{include_red_card = TRUE} (pass \code{EPV_LEAGUE_MAP} explicitly to
+#'   force the 15-league map).
 #'
 #' @return Data frame with 14 (or 15 when \code{include_red_card = TRUE}) EPV
 #'   features plus match_id and action_id
@@ -311,7 +329,8 @@ EPV_LEAGUE_MAP <- c(
 create_epv_features_simple <- function(spadl_actions, league = NULL,
                                        include_red_card = FALSE,
                                        use_man_diff = FALSE,
-                                       use_stoppage_time = FALSE) {
+                                       use_stoppage_time = FALSE,
+                                       league_map = NULL) {
   if (is.null(spadl_actions) || nrow(spadl_actions) == 0) {
     cli::cli_abort("No SPADL actions provided for feature creation")
   }
@@ -405,11 +424,18 @@ create_epv_features_simple <- function(spadl_actions, league = NULL,
   # Result
   dt[, result_success := as.integer(result == "success")]
 
-  # League identity (integer-encoded)
+  # League identity (integer-encoded; v1 keeps 15-league map, v2 unlocks full map)
+  lmap <- if (!is.null(league_map)) {
+    league_map
+  } else if (isTRUE(include_red_card)) {
+    EPV_LEAGUE_MAP_V2
+  } else {
+    EPV_LEAGUE_MAP
+  }
   if (!is.null(league) && is.character(league) && length(league) == 1) {
-    dt[, league_id := as.integer(EPV_LEAGUE_MAP[league] %||% 0L)]
+    dt[, league_id := as.integer(lmap[league] %||% 0L)]
   } else if ("league" %in% names(dt)) {
-    mapped <- as.integer(EPV_LEAGUE_MAP[dt$league])
+    mapped <- as.integer(lmap[dt$league])
     dt[, league_id := data.table::fifelse(is.na(mapped), 0L, mapped)]
   } else {
     dt[, league_id := 0L]

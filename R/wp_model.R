@@ -555,7 +555,7 @@ create_wp_features <- function(spadl_with_epv, match_results = NULL,
   keep_cols <- intersect(
     c(feature_cols, "red_cards_home", "red_cards_away",
       "red_card", "red_card_team_id", "red_card_player_id",
-      "perm_man_diff", "temp_man_diff", "man_diff",
+      "perm_man_diff", "temp_man_diff", "man_diff", "gk_red_diff",
       "stoppage_announced_sec", "est_period_remaining_sec", "est_match_remaining_sec",
       "original_event_id", "result", "home_team_id",
       "receiver_player_id", "receiver_player_name",

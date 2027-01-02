@@ -213,3 +213,44 @@ test_that("compute_player_man_adv_share integrates finite temp_off spells and re
   expect_equal(rh$share_up, 2 / 90, tolerance = 1e-6)
   expect_equal(rh$share_dn, 15 / 90, tolerance = 1e-6)
 })
+
+test_that("GK red cards are flagged via lineups or type_id == 22 and EPV_LEAGUE_MAP_V2 covers all OPTA_LEAGUES", {
+  events <- data.frame(
+    match_id = c("m1", "m2", "m2"),
+    event_id = c(1L, 1L, 2L),
+    period_id = c(1L, 2L, 2L),
+    minute = c(30L, 75L, 76L),
+    second = c(0L, 0L, 15L),
+    type_id = c(17L, 17L, 22L),
+    team_id = c("A", "H", "H"),
+    player_id = c("gk_a", "gk_h", "outfield_h"),
+    qualifier_json = c('{"33":"1"}', '{"33":"1"}', ""),
+    stringsAsFactors = FALSE
+  )
+  lineups <- data.frame(
+    match_id = "m1",
+    player_id = "gk_a",
+    position = "Goalkeeper",
+    minutes_played = 30,
+    sub_off_minute = NA_real_,
+    stringsAsFactors = FALSE
+  )
+
+  iv <- panna::extract_man_count_intervals(events, lineups = lineups)
+  expect_true(all(iv$is_gk))
+
+  chains <- data.frame(
+    match_id = c("m1", "m1", "m2", "m2"),
+    period_id = c(1L, 1L, 2L, 2L),
+    action_id = c(1L, 2L, 1L, 2L),
+    time_seconds = c(1000, 2000, 4000, 4600),
+    team_id = c("H", "H", "H", "A"),
+    stringsAsFactors = FALSE
+  )
+  ch <- panna::add_man_count_to_chains(chains, events, lineups = lineups)
+  expect_equal(ch$gk_red_diff, c(0L, 1L, 0L, 1L))
+
+  # EPV_LEAGUE_MAP_V2 preserves all 15 v1 IDs and maps every OPTA_LEAGUES entry
+  expect_equal(panna:::EPV_LEAGUE_MAP_V2[names(panna:::EPV_LEAGUE_MAP)], panna:::EPV_LEAGUE_MAP)
+  expect_true(all(names(panna:::OPTA_LEAGUES) %in% names(panna:::EPV_LEAGUE_MAP_V2)))
+})

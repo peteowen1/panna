@@ -31,11 +31,14 @@ if (!exists("MIN_SEASON_END_YEAR")) {
 # EPV method: "goal" (multinomial) or "xg" (regression on signed next-shot xG)
 EPV_METHOD <- "xg"
 
-# EPV v2 opt-in red-card feature (15 features: EPV_V2_FEATURE_COLS).
-# Default FALSE preserves the 14-feature contract expected by the live
-# Cloudflare Worker until lockstep Worker deployment adds acting-team POV
-# red_card_diff to worker/src/wp-model.js.
+# EPV v2 opt-in features (15 features: EPV_V2_FEATURE_COLS):
+# - EPV_INCLUDE_RED_CARD: adds acting-team POV man-advantage (red_card_diff) + 44-league map
+# - EPV_USE_MAN_DIFF: includes type_id == 20 retirements + 90->91 treatment spells in man_diff
+# - EPV_USE_STOPPAGE_TIME: uses causal type_id == 70 (q277) stoppage-time clock
+# Defaults stay FALSE to preserve the 14-feature deployed Worker contract until lockstep release.
 if (!exists("EPV_INCLUDE_RED_CARD")) EPV_INCLUDE_RED_CARD <- FALSE
+if (!exists("EPV_USE_MAN_DIFF")) EPV_USE_MAN_DIFF <- FALSE
+if (!exists("EPV_USE_STOPPAGE_TIME")) EPV_USE_STOPPAGE_TIME <- FALSE
 
 # XGBoost parameters
 XGB_PARAMS <- list(
@@ -151,6 +154,12 @@ for (league in LEAGUES) {
       chains_chunk <- create_possession_chains(spadl_chunk)
       if (isTRUE(EPV_INCLUDE_RED_CARD)) {
         chains_chunk <- add_red_card_to_chains(chains_chunk, events, lineups = lineups)
+        if (isTRUE(EPV_USE_MAN_DIFF)) {
+          chains_chunk <- add_man_count_to_chains(chains_chunk, events, lineups = lineups)
+        }
+      }
+      if (isTRUE(EPV_USE_STOPPAGE_TIME)) {
+        chains_chunk <- add_stoppage_time_to_chains(chains_chunk, events)
       }
       rm(spadl_chunk); gc(verbose = FALSE)
 
@@ -265,7 +274,10 @@ for (i in seq_along(chunk_files)) {
 
   # EPV features (must be created on full chunk because of per-match lags)
   epv_features_chunk <- create_epv_features_simple(
-    chunk_dt, include_red_card = isTRUE(EPV_INCLUDE_RED_CARD)
+    chunk_dt,
+    include_red_card = isTRUE(EPV_INCLUDE_RED_CARD),
+    use_man_diff = isTRUE(EPV_USE_MAN_DIFF),
+    use_stoppage_time = isTRUE(EPV_USE_STOPPAGE_TIME)
   ) |> data.table::as.data.table()
   if (nrow(chunk_dt) > 0) {
     n_take <- min(epv_target_per_chunk, nrow(chunk_dt))

@@ -101,24 +101,42 @@ extract_stoppage_time <- function(events, stoppage_buffer_sec = 30) {
 #' Attach Strictly Causal Stoppage-Time Clocks to Possession Chains
 #'
 #' Joins announced injury time (\code{type_id == 70}, qualifier \code{277}) onto
-#' SPADL / possession chains strictly causally: actions strictly BEFORE the
-#' board goes up (\code{time_seconds < announced_time_seconds}) receive
-#' \code{stoppage_announced_sec = NA} and use the nominal clock; actions AT OR
-#' AFTER the announcement use the announced stoppage clock so late-game WP/EPV
-#' models can distinguish +1 minute from +9 minutes of added time.
+#' SPADL / possession chains strictly causally with a smooth Bayesian update at
+#' the announcement timestamp:
+#' \itemize{
+#'   \item BEFORE the board goes up (\code{time_seconds < announced_time_seconds}):
+#'     \code{stoppage_announced_sec = NA}, and expected period end uses the
+#'     empirical league prior (\code{prior_1h_sec = 175} s, \code{prior_2h_sec = 330} s,
+#'     \code{prior_et_sec = 90} s) so minute 81:30 (~14 min truly remaining) and
+#'     minute 90:01 with +8' announced (~8.5 min truly remaining) sit on the exact
+#'     same true-seconds-remaining scale without a fake upward jump at 90:00.
+#'   \item AT OR AFTER the announcement (\code{time_seconds >= announced_time_seconds}):
+#'     updates expected period end to \code{nominal_end + added_seconds + stoppage_buffer_sec}
+#'     so late-game WP/EPV models smoothly distinguish +1' from +9' of added time.
+#' }
 #'
 #' @param chains SPADL / possession chains with \code{match_id}, \code{period_id},
 #'   and \code{time_seconds}.
 #' @param events Raw Opta match events (passed to \code{\link{extract_stoppage_time}}).
 #' @param stoppage_buffer_sec Empirical buffer in seconds added to announced
 #'   stoppage time (default \code{30}).
+#' @param prior_1h_sec Prior expected 1H stoppage seconds before 45:00 announcement
+#'   (default \code{175}, ~2.9 min).
+#' @param prior_2h_sec Prior expected 2H stoppage seconds before 90:00 announcement
+#'   (default \code{330}, ~5.5 min).
+#' @param prior_et_sec Prior expected stoppage seconds per ET half before announcement
+#'   (default \code{90}, ~1.5 min).
 #'
 #' @return Copy of \code{chains} (as \code{data.table}) with three numeric
 #'   columns: \code{stoppage_announced_sec}, \code{est_period_remaining_sec},
 #'   and \code{est_match_remaining_sec}, plus \code{attr(out, "stoppage_time")}.
 #' @family possession chains
 #' @export
-add_stoppage_time_to_chains <- function(chains, events, stoppage_buffer_sec = 30) {
+add_stoppage_time_to_chains <- function(chains, events,
+                                        stoppage_buffer_sec = 30,
+                                        prior_1h_sec = 175,
+                                        prior_2h_sec = 330,
+                                        prior_et_sec = 90) {
   dt <- data.table::copy(data.table::as.data.table(chains))
   st <- extract_stoppage_time(events, stoppage_buffer_sec = stoppage_buffer_sec)
   data.table::setattr(dt, "stoppage_time", st)
@@ -134,15 +152,18 @@ add_stoppage_time_to_chains <- function(chains, events, stoppage_buffer_sec = 30
 
   .reg_half <- REGULATION_SECONDS / 2
   .et_half  <- (EXTRA_TIME_SECONDS - REGULATION_SECONDS) / 2
+  .p1 <- as.numeric(prior_1h_sec)
+  .p2 <- as.numeric(prior_2h_sec)
+  .pe <- as.numeric(prior_et_sec)
 
   dt[, .st_mid := as.character(match_id)]
   dt[, .st_per := as.integer(period_id)]
   dt[, .st_nom_end := data.table::fcase(
-    .st_per == 1L, .reg_half,
-    .st_per == 2L, REGULATION_SECONDS,
-    .st_per == 3L, REGULATION_SECONDS + .et_half,
-    .st_per == 4L, EXTRA_TIME_SECONDS,
-    default = REGULATION_SECONDS
+    .st_per == 1L, .reg_half + .p1,
+    .st_per == 2L, REGULATION_SECONDS + .p2,
+    .st_per == 3L, REGULATION_SECONDS + .et_half + .pe,
+    .st_per == 4L, EXTRA_TIME_SECONDS + .pe,
+    default = REGULATION_SECONDS + .p2
   )]
 
   dt[, `:=`(
@@ -168,14 +189,14 @@ add_stoppage_time_to_chains <- function(chains, events, stoppage_buffer_sec = 30
     data.table::fifelse(.st_revealed, .st_exp_end, .st_nom_end) - as.numeric(time_seconds)
   )]
 
-  # Remaining seconds in the rest of the match (matching the regulation/ET period structure)
+  # Remaining seconds in the rest of the match (including prior stoppage in future halves)
   dt[, .st_has_et := any(.st_per %in% OPTA_EXTRA_TIME_PERIODS), by = .st_mid]
   dt[, .st_future_periods_sec := data.table::fcase(
-    .st_per == 1L & !.st_has_et, .reg_half,
-    .st_per == 1L &  .st_has_et, .reg_half + (EXTRA_TIME_SECONDS - REGULATION_SECONDS),
+    .st_per == 1L & !.st_has_et, .reg_half + .p2,
+    .st_per == 1L &  .st_has_et, .reg_half + .p2 + (EXTRA_TIME_SECONDS - REGULATION_SECONDS) + 2 * .pe,
     .st_per == 2L & !.st_has_et, 0,
-    .st_per == 2L &  .st_has_et, EXTRA_TIME_SECONDS - REGULATION_SECONDS,
-    .st_per == 3L, .et_half,
+    .st_per == 2L &  .st_has_et, (EXTRA_TIME_SECONDS - REGULATION_SECONDS) + 2 * .pe,
+    .st_per == 3L, .et_half + .pe,
     .st_per == 4L, 0,
     default = 0
   )]

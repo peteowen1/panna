@@ -4,7 +4,14 @@
 \alias{add_stoppage_time_to_chains}
 \title{Attach Strictly Causal Stoppage-Time Clocks to Possession Chains}
 \usage{
-add_stoppage_time_to_chains(chains, events, stoppage_buffer_sec = 30)
+add_stoppage_time_to_chains(
+  chains,
+  events,
+  stoppage_buffer_sec = 30,
+  prior_1h_sec = 175,
+  prior_2h_sec = 330,
+  prior_et_sec = 90
+)
 }
 \arguments{
 \item{chains}{SPADL / possession chains with \code{match_id}, \code{period_id},
@@ -14,6 +21,15 @@ and \code{time_seconds}.}
 
 \item{stoppage_buffer_sec}{Empirical buffer in seconds added to announced
 stoppage time (default \code{30}).}
+
+\item{prior_1h_sec}{Prior expected 1H stoppage seconds before 45:00 announcement
+(default \code{175}, ~2.9 min).}
+
+\item{prior_2h_sec}{Prior expected 2H stoppage seconds before 90:00 announcement
+(default \code{330}, ~5.5 min).}
+
+\item{prior_et_sec}{Prior expected stoppage seconds per ET half before announcement
+(default \code{90}, ~1.5 min).}
 }
 \value{
 Copy of \code{chains} (as \code{data.table}) with three numeric

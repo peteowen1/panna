@@ -36,7 +36,7 @@ A \code{data.table} with columns \code{match_id}, \code{team_id},
 \code{player_id}, \code{reason} (\code{"red_card"}, \code{"retired"},
 \code{"temp_off"}), \code{is_permanent}, \code{start_period_id},
 \code{start_time_seconds}, \code{end_period_id}, \code{end_time_seconds},
-\code{end_reason}, and \code{qualifier_type}.
+\code{end_reason}, \code{qualifier_type}, and \code{is_gk}.
 }
 \description{
 Builds a unified interval table of every period where a team plays short-handed:

@@ -107,14 +107,23 @@ for (league in LEAGUES) {
                                              foot_history = wp_foot_history)
       }
 
-      # #93: re-derive red cards from raw events (type_id 17 + qual 33/14) and
+      # #93: re-derive red cards from raw events (type_id 17 + qual 33/32) and
       # flag them onto the chains so red_card_diff becomes a live feature.
-      spadl_chains <- add_red_card_to_chains(spadl_chains, events)
+      spadl_chains <- add_red_card_to_chains(spadl_chains, events, lineups = lineups)
+      if (isTRUE(if (exists("wp_use_man_count")) wp_use_man_count)) {
+        spadl_chains <- add_man_count_to_chains(spadl_chains, events, lineups = lineups)
+      }
+      if (isTRUE(if (exists("wp_use_stoppage_time")) wp_use_stoppage_time)) {
+        spadl_chains <- add_stoppage_time_to_chains(spadl_chains, events)
+      }
 
       match_results <- .build_match_results_from_events(events, lineups)
       rm(events); gc(verbose = FALSE)
 
-      wp_feat <- create_wp_features(spadl_chains, match_results)
+      wp_feat <- create_wp_features(
+        spadl_chains, match_results,
+        use_stoppage_time = isTRUE(if (exists("wp_use_stoppage_time")) wp_use_stoppage_time)
+      )
       rm(spadl, spadl_chains, match_results); gc(verbose = FALSE)
 
       wp_feat$league <- league

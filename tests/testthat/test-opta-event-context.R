@@ -52,8 +52,9 @@ test_that("extract_stoppage_time and add_stoppage_time_to_chains are strictly ca
   expect_equal(ch$stoppage_announced_sec[2], 180)
   expect_true(is.na(ch$stoppage_announced_sec[3]))
   expect_equal(ch$stoppage_announced_sec[4], 480)
-  expect_equal(ch$est_period_remaining_sec, c(100, 150, 60, 450, 30))
-  expect_equal(ch$est_match_remaining_sec, c(2800, 2850, 60, 450, 30))
+  # Smooth Bayesian clock: prior 1H=175s (2875-2600=275), prior 2H=330s (5730-5340=390)
+  expect_equal(ch$est_period_remaining_sec, c(275, 150, 390, 450, 30))
+  expect_equal(ch$est_match_remaining_sec, c(275 + 2700 + 330, 150 + 2700 + 330, 390, 450, 30))
 
   # Default WP (use_stoppage_time = FALSE): clamps 91:00 and 98:00 to 0
   ht <- data.frame(match_id = "m1", home_team_id = "H", stringsAsFactors = FALSE)
