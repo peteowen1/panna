@@ -268,10 +268,23 @@ EPV_SIMPLE_ACTION_MAP <- c(
 )
 
 # League encoding for simple features (0 = unknown)
+# v1 (15 leagues) stays frozen for deployed v1 models & Worker parity.
 EPV_LEAGUE_MAP <- c(
   "ENG" = 1L, "ESP" = 2L, "GER" = 3L, "ITA" = 4L, "FRA" = 5L,
   "NED" = 6L, "POR" = 7L, "TUR" = 8L, "ENG2" = 9L, "SCO" = 10L,
   "UCL" = 11L, "UEL" = 12L, "UECL" = 13L, "WC" = 14L, "EURO" = 15L
+)
+
+# Extended league map for EPV v2 retrains (preserves IDs 1-15 identically and
+# assigns stable IDs to every remaining competition in OPTA_LEAGUES).
+EPV_LEAGUE_MAP_V2 <- c(
+  EPV_LEAGUE_MAP,
+  "BEL" = 16L, "BRA" = 17L, "AUS" = 18L, "TUN" = 19L, "MLS" = 20L,
+  "MEX" = 21L, "ARG" = 22L, "SAU" = 23L, "CAFCL" = 24L, "LIB" = 25L,
+  "SUD" = 26L, "CCC" = 27L, "LGC" = 28L, "ACLE" = 29L, "CWC" = 30L,
+  "AFCON" = 31L, "COPA" = 32L, "GOLD" = 33L, "ACUP" = 34L, "GULF" = 35L,
+  "WCQ_UEFA" = 36L, "WCQ_CONMEBOL" = 37L, "WCQ_CAF" = 38L, "WCQ_AFC" = 39L,
+  "EUROQ" = 40L, "AFCONQ" = 41L, "ACUPQ" = 42L, "NL" = 43L, "INTL_FR" = 44L
 )
 
 
@@ -292,11 +305,32 @@ EPV_LEAGUE_MAP <- c(
 #'   (\code{opp_reds - own_reds}, clipped to \code{[-2, 2]}), producing the
 #'   15-feature \code{EPV_V2_FEATURE_COLS} schema. Default \code{FALSE}
 #'   preserves the 14-feature \code{EPV_SIMPLE_FEATURE_COLS} contract.
+#' @param use_man_diff Logical; when \code{include_red_card = TRUE} and a
+#'   precomputed \code{man_diff} column from \code{\link{add_man_count_to_chains}}
+#'   is present (combining red cards, \code{type_id == 20} injury retirements,
+#'   and \code{type_id == 90 -> 91} temporary treatment spells), use \code{man_diff}
+#'   as the acting-team POV man-advantage feature in \code{red_card_diff}.
+#'   Default \code{FALSE} preserves exact red-card-only v2 behavior.
+#' @param use_stoppage_time Logical; when \code{TRUE} and causal stoppage-time
+#'   columns (\code{est_match_remaining_sec}, \code{est_period_remaining_sec})
+#'   from \code{\link{add_stoppage_time_to_chains}} are present, compute
+#'   stoppage-aware \code{time_remaining} and \code{time_in_half_remaining}
+#'   instead of clamping to 0 at 45'/90'. Default \code{FALSE} preserves exact
+#'   deployed feature behavior.
+#' @param league_map Named integer vector mapping league codes to integer IDs.
+#'   Defaults to \code{EPV_LEAGUE_MAP} (15 leagues) when \code{include_red_card = FALSE}
+#'   and \code{EPV_LEAGUE_MAP_V2} (all 44 Opta competitions) when \code{NULL} and
+#'   \code{include_red_card = TRUE} (pass \code{EPV_LEAGUE_MAP} explicitly to
+#'   force the 15-league map).
 #'
 #' @return Data frame with 14 (or 15 when \code{include_red_card = TRUE}) EPV
 #'   features plus match_id and action_id
 #' @keywords internal
-create_epv_features_simple <- function(spadl_actions, league = NULL, include_red_card = FALSE) {
+create_epv_features_simple <- function(spadl_actions, league = NULL,
+                                       include_red_card = FALSE,
+                                       use_man_diff = FALSE,
+                                       use_stoppage_time = FALSE,
+                                       league_map = NULL) {
   if (is.null(spadl_actions) || nrow(spadl_actions) == 0) {
     cli::cli_abort("No SPADL actions provided for feature creation")
   }
@@ -330,7 +364,11 @@ create_epv_features_simple <- function(spadl_actions, league = NULL, include_red
   dt[, match_reached_et := any(period_id %in% OPTA_EXTRA_TIME_PERIODS), by = match_id]
   dt[, match_seconds := data.table::fifelse(match_reached_et,
                                             EXTRA_TIME_SECONDS, REGULATION_SECONDS)]
-  dt[, time_remaining := 1 - pmin(time_seconds / match_seconds, 1)]
+  if (isTRUE(use_stoppage_time) && "est_match_remaining_sec" %in% names(dt)) {
+    dt[, time_remaining := pmin(1, pmax(0, as.numeric(est_match_remaining_sec) / match_seconds))]
+  } else {
+    dt[, time_remaining := 1 - pmin(time_seconds / match_seconds, 1)]
+  }
   # Per-event ET indicator (model feature): 1 for periods 3-4, else 0. Without
   # it, a flat regulation denominator would re-clamp ET events to ~0; mirrors the
   # WP model's is_extra_time feature so the model can learn ET-specific dynamics.
@@ -345,7 +383,8 @@ create_epv_features_simple <- function(spadl_actions, league = NULL, include_red
   # drops ~40% in 1st-half stoppage — a real signal the per-match clock misses.
   # Resets per period so both 45' and 90' whistles register. Regulation halves =
   # REGULATION_SECONDS/2 (2700s); ET halves = (EXTRA_TIME_SECONDS-REGULATION)/2
-  # (900s). Stoppage time clamps to 0 (in-half elapsed > nominal half length).
+  # (900s). Stoppage time clamps to 0 (in-half elapsed > nominal half length)
+  # unless use_stoppage_time = TRUE with causal type_id == 70 clocks attached.
   .reg_half <- REGULATION_SECONDS / 2
   .et_half  <- (EXTRA_TIME_SECONDS - REGULATION_SECONDS) / 2
   dt[, .half_start := data.table::fcase(
@@ -358,7 +397,11 @@ create_epv_features_simple <- function(spadl_actions, league = NULL, include_red
     period_id %in% c(1L, 2L), .reg_half,
     period_id %in% OPTA_EXTRA_TIME_PERIODS, .et_half,
     default = .reg_half)]
-  dt[, time_in_half_remaining := 1 - pmin(pmax((time_seconds - .half_start) / .half_len, 0), 1)]
+  if (isTRUE(use_stoppage_time) && "est_period_remaining_sec" %in% names(dt)) {
+    dt[, time_in_half_remaining := pmin(1, pmax(0, as.numeric(est_period_remaining_sec) / .half_len))]
+  } else {
+    dt[, time_in_half_remaining := 1 - pmin(pmax((time_seconds - .half_start) / .half_len, 0), 1)]
+  }
   dt[, c(".half_start", ".half_len") := NULL]
 
   # Previous action context
@@ -381,21 +424,32 @@ create_epv_features_simple <- function(spadl_actions, league = NULL, include_red
   # Result
   dt[, result_success := as.integer(result == "success")]
 
-  # League identity (integer-encoded)
+  # League identity (integer-encoded; v1 keeps 15-league map, v2 unlocks full map)
+  lmap <- if (!is.null(league_map)) {
+    league_map
+  } else if (isTRUE(include_red_card)) {
+    EPV_LEAGUE_MAP_V2
+  } else {
+    EPV_LEAGUE_MAP
+  }
   if (!is.null(league) && is.character(league) && length(league) == 1) {
-    dt[, league_id := as.integer(EPV_LEAGUE_MAP[league] %||% 0L)]
+    dt[, league_id := as.integer(lmap[league] %||% 0L)]
   } else if ("league" %in% names(dt)) {
-    mapped <- as.integer(EPV_LEAGUE_MAP[dt$league])
+    mapped <- as.integer(lmap[dt$league])
     dt[, league_id := data.table::fifelse(is.na(mapped), 0L, mapped)]
   } else {
     dt[, league_id := 0L]
   }
 
-  # Optional EPV v2 red_card_diff (acting-team POV: opp_reds - own_reds in [-2, 2])
+  # Optional EPV v2 man-advantage feature (acting-team POV in [-2, 2])
   feature_cols <- EPV_SIMPLE_FEATURE_COLS
   if (isTRUE(include_red_card)) {
     feature_cols <- EPV_V2_FEATURE_COLS
-    if ("red_card_diff" %in% names(dt)) {
+    if (isTRUE(use_man_diff) && "man_diff" %in% names(dt)) {
+      md <- as.integer(dt$man_diff)
+      md[is.na(md)] <- 0L
+      dt[, red_card_diff := pmin(pmax(md, -2L), 2L)]
+    } else if ("red_card_diff" %in% names(dt)) {
       rcd <- as.integer(dt$red_card_diff)
       rcd[is.na(rcd)] <- 0L
       dt[, red_card_diff := pmin(pmax(rcd, -2L), 2L)]

@@ -4,7 +4,12 @@
 \alias{create_wp_features}
 \title{Create win probability features from SPADL actions}
 \usage{
-create_wp_features(spadl_with_epv, match_results = NULL, home_teams = NULL)
+create_wp_features(
+  spadl_with_epv,
+  match_results = NULL,
+  home_teams = NULL,
+  use_stoppage_time = FALSE
+)
 }
 \arguments{
 \item{spadl_with_epv}{SPADL actions with EPV. Must contain: \code{match_id},
@@ -16,6 +21,12 @@ labels. If NULL, labels are not added (prediction mode).}
 
 \item{home_teams}{Optional data.frame with \code{match_id}, \code{home_team_id}
 to determine home/away. If NULL, derived from match_results.}
+
+\item{use_stoppage_time}{Logical; when \code{TRUE} and
+\code{est_match_remaining_sec} from \code{\link{add_stoppage_time_to_chains}}
+is present, compute causal stoppage-aware \code{time_remaining} and
+\code{time_elapsed_frac} instead of clamping to 0 at 90'. Default
+\code{FALSE} preserves exact deployed WP behavior.}
 }
 \value{
 A data.table with one row per action, containing WP features
