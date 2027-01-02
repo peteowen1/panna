@@ -208,6 +208,68 @@ if (length(missing_models) > 0) {
   ))
 }
 
+# panna#619 Unified Unconstrained + EPR prior compatibility: if 03_skill_spm.rds
+# was fitted with on-ball EPR predictors (epr_offensive, epr_defensive, has_epr),
+# attach strictly as-of end-of-season EPR per (player_id, season_end_year) via
+# DuckDB (low memory) so calculate_spm_ratings() has the exact predictor contract.
+.spm_needs_epr <- any(c("epr_offensive", "epr_defensive", "has_epr") %in% c(
+  offense_spm_glmnet$panna_metadata$predictor_cols %||% character(0),
+  defense_spm_glmnet$panna_metadata$predictor_cols %||% character(0)
+))
+if (isTRUE(.spm_needs_epr)) {
+  epr_weekly_path <- file.path(opta_data_dir(), "opta_epr_weekly.parquet")
+  for (.ec in intersect(c("epr_offensive", "epr_defensive", "has_epr"), names(skill_features))) {
+    skill_features[, (.ec) := NULL]
+  }
+  if (file.exists(epr_weekly_path)) {
+    epr_by_season <- local({
+      con <- DBI::dbConnect(duckdb::duckdb())
+      on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+      p_norm <- normalizePath(epr_weekly_path, winslash = "/", mustWork = TRUE)
+      max_sey <- max(seasons, na.rm = TRUE)
+      data.table::rbindlist(lapply(seasons, function(sy) {
+        w_date <- if (sy == max_sey) "" else sprintf("AND snapshot_date <= DATE '%d-06-30'", as.integer(sy))
+        sql <- sprintf(
+          "SELECT player_id, epr_offensive, epr_defensive
+           FROM (
+             SELECT player_id, epr_offensive, epr_defensive, snapshot_date,
+                    ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY snapshot_date DESC) AS rn
+             FROM '%s'
+             WHERE player_id IS NOT NULL %s
+           ) WHERE rn = 1",
+          p_norm, w_date
+        )
+        dt <- data.table::as.data.table(DBI::dbGetQuery(con, sql))
+        if (!nrow(dt)) return(NULL)
+        dt[, `:=`(player_id = as.character(player_id),
+                  season_end_year = as.integer(sy),
+                  epr_offensive = as.numeric(epr_offensive),
+                  epr_defensive = as.numeric(epr_defensive))]
+        dt
+      }), use.names = TRUE, fill = TRUE)
+    })
+    if (!is.null(epr_by_season) && nrow(epr_by_season) > 0L) {
+      skill_features[, player_id := as.character(player_id)]
+      skill_features <- merge(skill_features, epr_by_season,
+                              by = c("player_id", "season_end_year"), all.x = TRUE)
+      skill_features[, `:=`(
+        has_epr = as.numeric(is.finite(epr_offensive) & is.finite(epr_defensive)),
+        epr_offensive = data.table::fifelse(is.finite(epr_offensive), epr_offensive, 0),
+        epr_defensive = data.table::fifelse(is.finite(epr_defensive), epr_defensive, 0)
+      )]
+      cat(sprintf("Attached per-season EPR to skill_features: %.1f%% non-zero (%d seasons)\n",
+                  100 * mean(skill_features$has_epr > 0), length(seasons)))
+      rm(epr_by_season)
+    } else {
+      cli::cli_warn("03_skill_spm expects EPR but {.file {epr_weekly_path}} returned 0 rows -- 0-imputing EPR.")
+      skill_features[, `:=`(epr_offensive = 0, epr_defensive = 0, has_epr = 0)]
+    }
+  } else {
+    cli::cli_warn("03_skill_spm expects EPR but {.file {epr_weekly_path}} is missing -- 0-imputing EPR.")
+    skill_features[, `:=`(epr_offensive = 0, epr_defensive = 0, has_epr = 0)]
+  }
+}
+
 # 5. Define Season Processing Function ----
 
 fit_season_skill_ratings <- function(splint_data, skill_features, season,

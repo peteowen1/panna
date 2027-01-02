@@ -95,6 +95,8 @@ jobs:
           gh release download predictions-cache -R peteowen1/pannadata -p "$PRIOR_ASSET" -D /tmp
           mv "/tmp/$PRIOR_ASSET" data-raw/cache-skills/03_skill_spm.rds
           gh release download opta-latest -R peteowen1/pannadata -p opta_fixtures.parquet -D ../pannadata/data/opta
+          gh release download opta-latest -R peteowen1/pannadata -p opta_players.parquet -D ../pannadata/data/opta
+          gh release download opta-latest -R peteowen1/pannadata -p opta_lineups.parquet -D ../pannadata/data/opta
           gh release download ratings-data -R peteowen1/pannadata -p career_panna.parquet -D /tmp/pub
           ls -la data-raw/cache-opta data-raw/cache-skills ../pannadata/data/opta /tmp/pub
           echo "prior: $PRIOR_ASSET ($(sha256sum data-raw/cache-skills/03_skill_spm.rds | cut -c1-16))"
