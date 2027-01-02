@@ -1518,7 +1518,12 @@ aggregate_player_xmetrics <- function(spadl, lineups, min_minutes = 0,
     if ("player_id" %in% names(dt)) {
       is_kact <- dt$action_type %in% c("keeper_claim", "keeper_punch", "keeper_pick_up")
       if ("opta_type_id" %in% names(dt)) {
+        # Note: 53L/59L are dropped upstream in OPTA_NON_GAMEPLAY_TYPES; kept here
+        # for raw-event callers while is_sweeper_keeper carries type 59 on SPADL.
         is_kact <- is_kact | dt$opta_type_id %in% c(11L, 41L, 52L, 53L, 54L, 59L)
+      }
+      if ("is_sweeper_keeper" %in% names(dt)) {
+        is_kact <- is_kact | (dt$is_sweeper_keeper %in% TRUE)
       }
       kact <- unique(paste(dt$match_id[is_kact], dt$player_id[is_kact]))
     }

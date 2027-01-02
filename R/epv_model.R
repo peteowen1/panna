@@ -892,6 +892,14 @@ calculate_action_epv <- function(spadl_actions, features = NULL, epv_model, xg_m
 #' @param spadl_with_epv SPADL actions with EPV values from calculate_action_epv()
 #' @param xpass_model Optional xPass model for pass difficulty weighting
 #'
+#' @param spadl_with_epv SPADL actions with EPV values from calculate_action_epv()
+#' @param xpass_model Optional xPass model for pass difficulty weighting
+#' @param credit_45_blame Logical; if \code{TRUE} and \code{opponent_from_45}
+#'   is present (from \code{\link{attach_defensive_counterparts}(..., apply_45_to_opponent = TRUE)}),
+#'   applies zero-sum defender blame to beaten defenders on positive-credit
+#'   take-ons (same rule as \code{opponent_from_83} missed tackles). Default
+#'   \code{FALSE} preserves existing published credit exactly.
+#'
 #' @return SPADL actions with credit columns added:
 #'   \itemize{
 #'     \item player_credit: EPV credit to acting player
@@ -902,7 +910,8 @@ calculate_action_epv <- function(spadl_actions, features = NULL, epv_model, xg_m
 #'
 #' @family epv
 #' @export
-assign_epv_credit <- function(spadl_with_epv, xpass_model = NULL) {
+assign_epv_credit <- function(spadl_with_epv, xpass_model = NULL,
+                              credit_45_blame = FALSE) {
   cli::cli_alert_info("Assigning EPV credit...")
 
   dt <- data.table::as.data.table(spadl_with_epv)
@@ -1215,7 +1224,8 @@ assign_epv_credit <- function(spadl_with_epv, xpass_model = NULL) {
   # Positive delta = winner gained value, negative = won but lost value (rare).
   if ("opponent_player_id" %in% names(dt)) {
     from_83 <- if ("opponent_from_83" %in% names(dt)) dt$opponent_from_83 %in% TRUE else rep(FALSE, nrow(dt))
-    duel_idx <- which(!is.na(dt$opponent_player_id) & !is.na(dt$epv_delta) & !from_83)
+    from_45 <- if ("opponent_from_45" %in% names(dt)) dt$opponent_from_45 %in% TRUE else rep(FALSE, nrow(dt))
+    duel_idx <- which(!is.na(dt$opponent_player_id) & !is.na(dt$epv_delta) & !from_83 & !from_45)
 
     if (length(duel_idx) > 0) {
       # Winner: half the value change (already has player_credit set)
@@ -1227,17 +1237,19 @@ assign_epv_credit <- function(spadl_with_epv, xpass_model = NULL) {
       cli::cli_alert_info("Applied zero-sum duel credit to {length(duel_idx)} merged duels")
     }
 
-    # Missed tackles (type 83, panna#532): the defender who missed shares, as
-    # blame, half of what the attacker's next action earned (zero-sum, like the
-    # duels above). Only a gain is shared: a missed tackle is never paid.
-    m83 <- which(from_83 & !is.na(dt$player_credit) & dt$player_credit > 0)
-    if (length(m83) > 0) {
-      dt[m83, `:=`(
+    # Missed tackles (type 83, panna#532) and opt-in dribbled-past (type 45):
+    # the beaten defender shares, as blame, half of what the attacker's action
+    # earned (zero-sum, like the duels above). Only a gain is shared: a beaten
+    # defender is never paid.
+    blame_mask <- from_83 | (isTRUE(credit_45_blame) & from_45)
+    m_blame <- which(blame_mask & !is.na(dt$player_credit) & dt$player_credit > 0)
+    if (length(m_blame) > 0) {
+      dt[m_blame, `:=`(
         opponent_credit = -player_credit * EPV_TURNOVER_BLAME_SHARE,
         player_credit = player_credit * (1 - EPV_TURNOVER_BLAME_SHARE)
       )]
     }
-    if (any(from_83)) cli::cli_alert_info("Missed-tackle blame on {length(m83)} of {sum(from_83)} attacker actions")
+    if (any(blame_mask)) cli::cli_alert_info("Defender-beaten blame on {length(m_blame)} of {sum(blame_mask)} attacker actions")
   }
 
   n_turnovers <- sum(dt$possession_change == TRUE, na.rm = TRUE)

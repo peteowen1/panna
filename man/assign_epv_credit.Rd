@@ -4,12 +4,17 @@
 \alias{assign_epv_credit}
 \title{Assign EPV Credit with Turnover Handling}
 \usage{
-assign_epv_credit(spadl_with_epv, xpass_model = NULL)
+assign_epv_credit(spadl_with_epv, xpass_model = NULL, credit_45_blame = FALSE)
 }
 \arguments{
 \item{spadl_with_epv}{SPADL actions with EPV values from calculate_action_epv()}
 
 \item{xpass_model}{Optional xPass model for pass difficulty weighting}
+
+\item{credit_45_blame}{Logical; if \code{TRUE} and \code{opponent_from_45}
+is present, applies zero-sum defender blame to beaten defenders on
+positive-credit take-ons (same rule as \code{opponent_from_83}). Default
+\code{FALSE} preserves existing published credit.}
 }
 \value{
 SPADL actions with credit columns added:

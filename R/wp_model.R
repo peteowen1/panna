@@ -304,6 +304,11 @@ add_red_card_to_chains <- function(chains, events, lineups = NULL) {
 #'   labels. If NULL, labels are not added (prediction mode).
 #' @param home_teams Optional data.frame with \code{match_id}, \code{home_team_id}
 #'   to determine home/away. If NULL, derived from match_results.
+#' @param use_stoppage_time Logical; when \code{TRUE} and
+#'   \code{est_match_remaining_sec} from \code{\link{add_stoppage_time_to_chains}}
+#'   is present, compute causal stoppage-aware \code{time_remaining} and
+#'   \code{time_elapsed_frac} instead of clamping to 0 at 90'. Default
+#'   \code{FALSE} preserves exact deployed WP behavior.
 #'
 #' @return A data.table with one row per action, containing WP features
 #'   and optionally training labels.
@@ -311,7 +316,8 @@ add_red_card_to_chains <- function(chains, events, lineups = NULL) {
 #' @family win probability
 #' @export
 create_wp_features <- function(spadl_with_epv, match_results = NULL,
-                                home_teams = NULL) {
+                                home_teams = NULL,
+                                use_stoppage_time = FALSE) {
   rc_ev_attr <- attr(spadl_with_epv, "red_card_events")
   dt <- data.table::copy(data.table::as.data.table(spadl_with_epv))
   if ("action_id" %in% names(dt)) {
@@ -378,8 +384,13 @@ create_wp_features <- function(spadl_with_epv, match_results = NULL,
   dt[, match_reached_et := any(period_id %in% OPTA_EXTRA_TIME_PERIODS), by = match_id]
   dt[, match_seconds := data.table::fifelse(match_reached_et,
                                             EXTRA_TIME_SECONDS, REGULATION_SECONDS)]
-  dt[, time_remaining := pmax(0, (match_seconds - time_seconds)) / match_seconds]
-  dt[, time_elapsed_frac := pmin(time_seconds / match_seconds, 1)]
+  if (isTRUE(use_stoppage_time) && "est_match_remaining_sec" %in% names(dt)) {
+    dt[, time_remaining := pmin(1, pmax(0, as.numeric(est_match_remaining_sec) / match_seconds))]
+    dt[, time_elapsed_frac := 1 - time_remaining]
+  } else {
+    dt[, time_remaining := pmax(0, (match_seconds - time_seconds)) / match_seconds]
+    dt[, time_elapsed_frac := pmin(time_seconds / match_seconds, 1)]
+  }
   # Per-event ET indicator (the model feature): 1 for periods 3-4, else 0. Lets
   # the model learn ET-specific dynamics (every chance suddenly decisive,
   # fatigue) rather than extrapolating the regulation curve.
@@ -545,6 +556,7 @@ create_wp_features <- function(spadl_with_epv, match_results = NULL,
     c(feature_cols, "red_cards_home", "red_cards_away",
       "red_card", "red_card_team_id", "red_card_player_id",
       "perm_man_diff", "temp_man_diff", "man_diff",
+      "stoppage_announced_sec", "est_period_remaining_sec", "est_match_remaining_sec",
       "original_event_id", "result", "home_team_id",
       "receiver_player_id", "receiver_player_name",
       "receiver_team_id", "player_credit", "epv_delta"),

@@ -181,44 +181,41 @@ OPTA_TYPE_NAMES <- c(
 # Non-gameplay event type_ids to filter out
 # These don't contribute to EPV and shouldn't be in SPADL
 OPTA_NON_GAMEPLAY_TYPES <- c(
-  2L,   # Offside Pass - play is dead
+  2L,   # Offside Pass - play is dead (paired with 55 in extract_offside_traps())
   5L,   # Ball Out - ball is dead
   6L,   # Corner Awarded - just the award, not the kick
-  17L,  # Card - booking/sending off
+  17L,  # Card - booking/sending off (extracted in add_red_card_to_chains / man_count.R)
   18L,  # Player Off - substitution
   19L,  # Player On - substitution
-  27L,  # Start - period start
-  28L,  # End - period end
-  30L,  # End 1H - first half end
-  32L,  # Start 2H - second half start
-  34L,  # Team Set Up - lineup info
+  20L,  # Player Retired - injury after all subs exhausted (extracted in man_count.R)
+  22L,  # Player Becomes Goalkeeper - outfield player in goal at (0, 0), never a SPADL play
+  23L,  # Goalkeeper Becomes Player - position swap marker at (0, 0)
+  27L,  # Start Delay - stoppage marker
+  28L,  # End Delay - stoppage marker
+  30L,  # End - period end (read by extract_period_end_times)
+  32L,  # Start - period start
+  34L,  # Team Set Up - lineup/formation info
   35L,  # Position Change - tactical
   36L,  # Jersey Change - admin
   37L,  # Collection End - data marker
   40L,  # Formation Change - tactical
   43L,  # Deleted Event - removed from feed!
-  45L,  # Challenge - 50/50 contest, no clear possession
-  51L,  # Delay of Play - time wasting
-  55L,  # Temp Goal - temporary marker
-  56L,  # Resume Play - marker
-  57L,  # Contentious Decision - ref decision
-  67L,  # 50/50 - contest (was mislabelled "Offside"); dropped like Challenge (45) - see FLAG
-  68L,  # Referee Drop Ball (was mislabelled "Offside Provoked")
-  74L,  # Blocked Pass - defensive mirror of the opponent's failed pass (was mislabelled "Injury Clearance") - see FLAG
-  80L,  # Chance Missed - redundant with shot data
-  53L,  # Chance Missed (alternate) - redundant with shot data
-  # Unknown/rare types with no clear gameplay contribution
-  20L,  # Player Retired - injury after all subs exhausted (extracted separately in man_count.R)
-  58L,  # Unknown
-  59L,  # Unknown
-  60L,  # Unknown
-  65L,  # Unknown
-  84L,  # Unknown
-  # Named a player, so they used to reach SPADL as action_type "other" -- the
-  # player-less markers never did. See pannaverse docs/plans/XG-VNEXT-2026-09.md
-  # ("Pre-retrain fix"), measured 2026-09-25 on ENG2 2026-27.
-  69L,  # Failed To Block - GER 2015-17 only; dropped like 45/67 (50/50s) rather than
-        #   blamed, since no other feed tags it (Pete, 2026-09-25)
+  45L,  # Challenge (Dribbled Past) - opposing take-on loser (attached via attach_defensive_counterparts)
+  51L,  # Error - hindsight outcome-labeled error leading to shot/goal (must stay out of causal SPADL)
+  53L,  # Cross Not Claimed - keeper marker
+  55L,  # Offside Provoked - paired 1:1 with Offside Pass (2) in extract_offside_traps()
+  56L,  # Shield Ball Opp - defender shepherding ball out for goal kick
+  57L,  # Foul Throw-in - admin/restart marker
+  58L,  # Penalty Faced - keeper-side companion to penalty shot (dive direction)
+  59L,  # Keeper Sweeper - precedes GK clearance/pass/pick-up (flagged via attach_defensive_counterparts)
+  60L,  # Chance Missed - attacker fails to make contact with chance (non-shot)
+  65L,  # Contentious Referee Decision - VAR review marker
+  67L,  # 50/50 - contest (dropped like 45)
+  68L,  # Referee Drop Ball - restart marker
+  69L,  # Failed To Block - GER 2015-17 only; dropped like 45/67
+  74L,  # Blocked Pass - defensive mirror of opp failed pass (attached via attach_defensive_counterparts)
+  80L,  # Keeper Drop of Ball - GK drops ball to feet 4-6s after pick-up (52) before kicking
+  84L,  # Deleted After Review - VAR-overturned event (q436 = original type)
   90L,  # Player temporarily off pitch for treatment (q41/q488), always at (0, 0):
         #   extracted into man-count intervals via extract_man_count_intervals(); dropped from
         #   SPADL gameplay actions because scoring (0, 0) as own corner flag paid +0.02 a time

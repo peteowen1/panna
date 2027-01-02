@@ -298,13 +298,20 @@ EPV_LEAGUE_MAP <- c(
 #'   and \code{type_id == 90 -> 91} temporary treatment spells), use \code{man_diff}
 #'   as the acting-team POV man-advantage feature in \code{red_card_diff}.
 #'   Default \code{FALSE} preserves exact red-card-only v2 behavior.
+#' @param use_stoppage_time Logical; when \code{TRUE} and causal stoppage-time
+#'   columns (\code{est_match_remaining_sec}, \code{est_period_remaining_sec})
+#'   from \code{\link{add_stoppage_time_to_chains}} are present, compute
+#'   stoppage-aware \code{time_remaining} and \code{time_in_half_remaining}
+#'   instead of clamping to 0 at 45'/90'. Default \code{FALSE} preserves exact
+#'   deployed feature behavior.
 #'
 #' @return Data frame with 14 (or 15 when \code{include_red_card = TRUE}) EPV
 #'   features plus match_id and action_id
 #' @keywords internal
 create_epv_features_simple <- function(spadl_actions, league = NULL,
                                        include_red_card = FALSE,
-                                       use_man_diff = FALSE) {
+                                       use_man_diff = FALSE,
+                                       use_stoppage_time = FALSE) {
   if (is.null(spadl_actions) || nrow(spadl_actions) == 0) {
     cli::cli_abort("No SPADL actions provided for feature creation")
   }
@@ -338,7 +345,11 @@ create_epv_features_simple <- function(spadl_actions, league = NULL,
   dt[, match_reached_et := any(period_id %in% OPTA_EXTRA_TIME_PERIODS), by = match_id]
   dt[, match_seconds := data.table::fifelse(match_reached_et,
                                             EXTRA_TIME_SECONDS, REGULATION_SECONDS)]
-  dt[, time_remaining := 1 - pmin(time_seconds / match_seconds, 1)]
+  if (isTRUE(use_stoppage_time) && "est_match_remaining_sec" %in% names(dt)) {
+    dt[, time_remaining := pmin(1, pmax(0, as.numeric(est_match_remaining_sec) / match_seconds))]
+  } else {
+    dt[, time_remaining := 1 - pmin(time_seconds / match_seconds, 1)]
+  }
   # Per-event ET indicator (model feature): 1 for periods 3-4, else 0. Without
   # it, a flat regulation denominator would re-clamp ET events to ~0; mirrors the
   # WP model's is_extra_time feature so the model can learn ET-specific dynamics.
@@ -353,7 +364,8 @@ create_epv_features_simple <- function(spadl_actions, league = NULL,
   # drops ~40% in 1st-half stoppage — a real signal the per-match clock misses.
   # Resets per period so both 45' and 90' whistles register. Regulation halves =
   # REGULATION_SECONDS/2 (2700s); ET halves = (EXTRA_TIME_SECONDS-REGULATION)/2
-  # (900s). Stoppage time clamps to 0 (in-half elapsed > nominal half length).
+  # (900s). Stoppage time clamps to 0 (in-half elapsed > nominal half length)
+  # unless use_stoppage_time = TRUE with causal type_id == 70 clocks attached.
   .reg_half <- REGULATION_SECONDS / 2
   .et_half  <- (EXTRA_TIME_SECONDS - REGULATION_SECONDS) / 2
   dt[, .half_start := data.table::fcase(
@@ -366,7 +378,11 @@ create_epv_features_simple <- function(spadl_actions, league = NULL,
     period_id %in% c(1L, 2L), .reg_half,
     period_id %in% OPTA_EXTRA_TIME_PERIODS, .et_half,
     default = .reg_half)]
-  dt[, time_in_half_remaining := 1 - pmin(pmax((time_seconds - .half_start) / .half_len, 0), 1)]
+  if (isTRUE(use_stoppage_time) && "est_period_remaining_sec" %in% names(dt)) {
+    dt[, time_in_half_remaining := pmin(1, pmax(0, as.numeric(est_period_remaining_sec) / .half_len))]
+  } else {
+    dt[, time_in_half_remaining := 1 - pmin(pmax((time_seconds - .half_start) / .half_len, 0), 1)]
+  }
   dt[, c(".half_start", ".half_len") := NULL]
 
   # Previous action context
