@@ -31,7 +31,12 @@ fit_career_rapm(
   prior_scale_gk_off = prior_scale_off,
   prior_scale_gk_def = prior_scale_def,
   use_neff_lambda = FALSE,
-  lambda_neff_mult = 1
+  lambda_neff_mult = 1,
+  match_xmetrics = NULL,
+  include_finishing_gsaa = !is.null(match_xmetrics),
+  k_fin = CAREER_PANNA_FINISHING_K,
+  k_gk = CAREER_PANNA_GSAA_K,
+  fin_gsaa_halflife_days = CAREER_PANNA_FIN_GSAA_HALFLIFE_DAYS
 )
 }
 \arguments{
@@ -115,11 +120,28 @@ effective sample size instead of raw observation count (default \code{FALSE}).}
 \item{lambda_neff_mult}{Positive multiplier applied when
 \code{use_neff_lambda = TRUE} (default \code{1.0}; OOS-validated value
 \code{XRAPM_LAMBDA_NEFF_MULT} = \code{2.0}).}
+
+\item{match_xmetrics}{Optional per-player-match xMetrics table
+(\code{opta_xmetrics_bymatch.parquet}). When supplied and
+\code{include_finishing_gsaa = TRUE}, adds strictly as-of
+(\code{<= reference_date}) era-calibrated Gamma-Poisson EB Finishing
+(\code{panna_finishing}, outfielders) and GK Shot-Stopping
+(\code{panna_gsaa}, goalkeepers) via \code{\link{compute_career_finishing_gsaa}}
+so \code{panna = panna_xg + panna_finishing + panna_gsaa} captures total
+goal impact while preserving pre-shot \code{panna_xg},
+\code{panna_xg_offense}, and \code{panna_xg_defense}.}
+
+\item{include_finishing_gsaa}{Logical; defaults to \code{!is.null(match_xmetrics)}.}
+
+\item{k_fin, k_gk, fin_gsaa_halflife_days}{Parameters forwarded to
+\code{\link{compute_career_finishing_gsaa}}.}
 }
 \value{
 List with \code{model} (the xRAPM fit), \code{ratings} (data.table:
 \code{player_id, player_name, panna, panna_offense, panna_defense,
-  total_minutes}), \code{halflife_days}, and \code{reference_date}.
+  panna_xg, panna_xg_offense, panna_xg_defense, panna_finishing, panna_gsaa,
+  total_minutes}), \code{halflife_days}, \code{reference_date}, and
+\code{finishing_gsaa_metadata}.
 }
 \description{
 Pools every splint across all seasons into one ridge plus-minus fit, weighting

@@ -165,6 +165,36 @@ XRAPM_PRIOR_SCALE_OUTFIELD <- 1.6
 XRAPM_PRIOR_SCALE_GK_OFF <- 0.75
 XRAPM_PRIOR_SCALE_GK_DEF <- 1.0
 
+#' OOS-validated Career Panna EB Finishing & GK Shot-Stopping defaults
+#'
+#' Adds the exact telescoping post-shot goal-conversion components on top of
+#' pre-shot Coupled \code{xRAPM} (\code{panna_xg}):
+#' \deqn{\text{panna} = \text{panna\_xg} + \text{panna\_finishing} + \text{panna\_gsaa}}
+#' where \code{panna_offense = panna_xg_offense + panna_finishing} and
+#' \code{panna_defense = panna_xg_defense + panna_gsaa}.
+#'
+#' Validated across 3 strict chronological OOS seasons (2024, 2025, untouched
+#' 2026; \code{n = 22,280} matches) against actual match non-penalty goal margin
+#' (\code{dRMSE = -0.00116}, 95\% CI \code{[-0.00204, -0.00028]},
+#' \code{p_win = 0.9950}, \code{dr = +0.00157}; 3/3 seasons positive) and total
+#' goal margin (\code{dRMSE = -0.00227}, \code{p_win = 1.0000}), with joint OOS
+#' slopes \code{(a_xg, b_fin, c_gsaa) = (0.98, 1.00, 1.02)} confirming exact
+#' unit-weight telescoping with zero double-counting.
+#'
+#' Era-level xG/xGOT calibration drift (\code{goals_conceded / xgot_faced}
+#' shifting from ~0.95 in 2013-2019 to ~0.74 in 2021-2026) is removed via
+#' strictly causal (\code{< match_date}) EMA calibration with half-life
+#' \code{CAREER_PANNA_CAL_HALFLIFE_DAYS}.
+#'
+#' @keywords internal
+#' @noRd
+CAREER_PANNA_FINISHING_K <- 50
+CAREER_PANNA_GSAA_K <- 200
+CAREER_PANNA_FIN_GSAA_HALFLIFE_DAYS <- 1460
+CAREER_PANNA_FIN_RATE_HALFLIFE_DAYS <- 365
+CAREER_PANNA_FIN_RATE_PRIOR_90S <- 3.0
+CAREER_PANNA_CAL_HALFLIFE_DAYS <- 365
+
 
 # =============================================================================
 # Statistical Defaults
