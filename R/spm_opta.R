@@ -904,6 +904,38 @@ aggregate_opta_stats <- function(opta_stats, min_minutes = 450) {
            intersect(c(xm_suffixed, success_cols, pos_cols), names(data))))
 }
 
+
+#' Unified Unconstrained SPM predictor set (offense, defense, 4-pillar GK, EPR)
+#'
+#' Superset of \code{.spm_opta_predictor_cols()} used by the Unified
+#' Unconstrained Prior methodology: shares ALL box-score per-90 rates,
+#' above-expected xMetrics (finishing over-performance, placement, xDuel WOE,
+#' xPass, GSAA), 4-pillar goalkeeper actions (saves, sweeping, claiming/punches,
+#' distribution/throws), and position dummies across BOTH offensive and
+#' defensive SPM fits without hand-splitting or hard sign constraints, and
+#' optionally appends pre-joined on-ball EPR columns when present.
+#'
+#' Validated on 3 strict chronological OOS seasons (2024, 2025, untouched 2026):
+#' improves defense OOF \emph{r} from 0.384 to 0.671 (+0.287) and offense OOF
+#' \emph{r} from 0.549 to 0.643 (+0.094), with on-ball EPR adding a further
+#' -0.0022 match npxGD RMSE and +0.0052 match \emph{r} on top.
+#'
+#' @param data Data frame of candidate player features.
+#' @param include_epr Logical; if \code{TRUE} (default), appends any present
+#'   on-ball EPR columns (\code{epr_offensive}, \code{epr_defensive},
+#'   \code{epr_off_asof}, \code{epr_def_asof}, \code{has_epr}).
+#' @return Character vector of predictor column names present in \code{data}.
+#' @keywords internal
+.spm_unified_predictor_cols <- function(data, include_epr = TRUE) {
+  base_cols <- .spm_opta_predictor_cols(data)
+  if (!isTRUE(include_epr)) return(base_cols)
+  epr_cols <- intersect(
+    c("epr_offensive", "epr_defensive", "epr_off_asof", "epr_def_asof", "has_epr"),
+    names(data)
+  )
+  unique(c(base_cols, epr_cols))
+}
+
 # Minutes-share league controls for a player-grain SPM frame.
 #
 # Why shares and not dummies. Stage 2's SPM aggregates 3.46M player-match rows

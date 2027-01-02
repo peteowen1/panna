@@ -223,15 +223,31 @@ fit_expanding_pooled_rapm <- function(rapm_data, splint_season_map, cutoff_year,
 #'   for the SAME `cutoff_year` (needs `player_id`, `offense`, `defense`).
 #' @param cutoff_year Integer; skill features from seasons `< cutoff_year` only.
 #' @param nfolds CV folds for both glmnet and xgboost (default 5).
+#' @param unified_features Logical; if `TRUE`, fits both offense and defense SPM
+#'   on the full unified predictor set (`.spm_unified_predictor_cols()`: all
+#'   offense, defense, xMetrics, 4-pillar GK features, position dummies, and
+#'   optional as-of on-ball EPR) instead of the legacy split O/D column lists.
+#'   Default `FALSE` preserves legacy behaviour.
+#' @param sign_constraints Logical; whether to apply hard directional sign
+#'   constraints to defense elastic-net coefficients (default `!unified_features`:
+#'   `TRUE` for legacy split mode, `FALSE` for Unified Unconstrained mode).
+#' @param epr_asof Optional strictly pre-cutoff on-ball EPR table
+#'   (`player_id`, `epr_offensive`, `epr_defensive` from a snapshot strictly
+#'   before `cutoff_year`). Joined onto `player_stats` with 0-imputation and a
+#'   `has_epr` indicator; included automatically when `unified_features = TRUE`.
 #'
 #' @return List with `offense_spm_glmnet`, `offense_spm_xgb`,
 #'   `defense_spm_glmnet`, `defense_spm_xgb`, `offense_spm_ratings`,
 #'   `defense_spm_ratings` (same shape as `03_skill_spm.rds`), `cutoff_year`,
-#'   `n_train`. `NULL` (with a warning) if fewer than 100 players are
-#'   available to train on (e.g. the earliest season, no prior data).
+#'   `n_train`, `unified_features`, `sign_constraints`, `used_epr`. `NULL`
+#'   (with a warning) if fewer than 100 players are available to train on (e.g.
+#'   the earliest season, no prior data).
 #' @keywords internal
 fit_expanding_skill_spm <- function(skill_features, pooled_rapm_ratings, cutoff_year,
-                                    nfolds = 5) {
+                                    nfolds = 5,
+                                    unified_features = FALSE,
+                                    sign_constraints = !isTRUE(unified_features),
+                                    epr_asof = NULL) {
   player_stats <- skill_features %>%
     dplyr::filter(season_end_year < cutoff_year) %>%
     dplyr::group_by(player_id) %>%
@@ -241,6 +257,32 @@ fit_expanding_skill_spm <- function(skill_features, pooled_rapm_ratings, cutoff_
   if (!"player_name" %in% names(player_stats)) player_stats$player_name <- player_stats$player_id
   if (!"mins_per_90" %in% names(player_stats)) {
     player_stats$mins_per_90 <- player_stats$total_minutes / 90
+  }
+
+  used_epr <- FALSE
+  if (!is.null(epr_asof)) {
+    epr_dt <- data.table::as.data.table(epr_asof)
+    req_epr <- c("player_id", "epr_offensive", "epr_defensive")
+    miss_epr <- setdiff(req_epr, names(epr_dt))
+    if (length(miss_epr) > 0L) {
+      cli::cli_abort("fit_expanding_skill_spm: {.arg epr_asof} missing column{?s}: {.field {miss_epr}}.")
+    }
+    epr_sub <- unique(
+      epr_dt[, .(player_id = as.character(player_id),
+                 epr_offensive = as.numeric(epr_offensive),
+                 epr_defensive = as.numeric(epr_defensive))],
+      by = "player_id"
+    )
+    ps_dt <- data.table::as.data.table(player_stats)
+    ps_dt[, player_id := as.character(player_id)]
+    ps_dt <- merge(ps_dt, epr_sub, by = "player_id", all.x = TRUE)
+    ps_dt[, `:=`(
+      has_epr = as.numeric(is.finite(epr_offensive) & is.finite(epr_defensive)),
+      epr_offensive = data.table::fifelse(is.finite(epr_offensive), epr_offensive, 0),
+      epr_defensive = data.table::fifelse(is.finite(epr_defensive), epr_defensive, 0)
+    )]
+    player_stats <- as.data.frame(ps_dt)
+    used_epr <- TRUE
   }
 
   spm_train_data <- player_stats %>%
@@ -256,7 +298,14 @@ fit_expanding_skill_spm <- function(skill_features, pooled_rapm_ratings, cutoff_
     return(NULL)
   }
 
-  offense_cols <- .skill_spm_offense_cols(spm_train_data)
+  if (isTRUE(unified_features)) {
+    offense_cols <- .spm_unified_predictor_cols(spm_train_data, include_epr = used_epr)
+    defense_cols <- offense_cols
+  } else {
+    offense_cols <- .skill_spm_offense_cols(spm_train_data)
+    defense_cols <- .skill_spm_defense_cols(spm_train_data)
+  }
+
   offense_train <- spm_train_data %>% dplyr::mutate(rapm = offense)
   offense_spm_glmnet <- fit_spm_model(offense_train, predictor_cols = offense_cols,
                                       alpha = 0.5, nfolds = nfolds, weight_by_minutes = TRUE)
@@ -266,14 +315,18 @@ fit_expanding_skill_spm <- function(skill_features, pooled_rapm_ratings, cutoff_
                                  weight_by_minutes = TRUE, weight_transform = "sqrt",
                                  verbose = 0)
 
-  defense_cols <- .skill_spm_defense_cols(spm_train_data)
-  constraints <- .skill_spm_defense_constraints()
-  # sign convention (Pete, 2026-09-03): defense positive = good now, so a
-  # "good defense" feature (constraints$good) must have coef >= 0 (lower
-  # bound 0) and a "bad" one must have coef <= 0 (upper bound 0) -- swapped
-  # from the pre-flip negative=good constraint.
-  def_lower <- stats::setNames(rep(0, length(constraints$good)), constraints$good)
-  def_upper <- stats::setNames(rep(0, length(constraints$bad)), constraints$bad)
+  if (isTRUE(sign_constraints)) {
+    constraints <- .skill_spm_defense_constraints()
+    # sign convention (Pete, 2026-09-03): defense positive = good now, so a
+    # "good defense" feature (constraints$good) must have coef >= 0 (lower
+    # bound 0) and a "bad" one must have coef <= 0 (upper bound 0) -- swapped
+    # from the pre-flip negative=good constraint.
+    def_lower <- stats::setNames(rep(0, length(constraints$good)), constraints$good)
+    def_upper <- stats::setNames(rep(0, length(constraints$bad)), constraints$bad)
+  } else {
+    def_lower <- NULL
+    def_upper <- NULL
+  }
   defense_train <- spm_train_data %>% dplyr::mutate(rapm = defense)
   defense_spm_glmnet <- fit_spm_model(defense_train, predictor_cols = defense_cols,
                                       alpha = 0.5, nfolds = nfolds, weight_by_minutes = TRUE,
@@ -315,6 +368,9 @@ fit_expanding_skill_spm <- function(skill_features, pooled_rapm_ratings, cutoff_
     defense_spm_ratings = defense_spm_ratings,
     cutoff_year = cutoff_year,
     n_train = nrow(spm_train_data),
+    unified_features = isTRUE(unified_features),
+    sign_constraints = isTRUE(sign_constraints),
+    used_epr = used_epr,
     sign_convention = CAREER_PANNA_SIGN_CONVENTION
   )
 }

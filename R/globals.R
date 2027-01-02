@@ -913,3 +913,6 @@ utils::globalVariables(c(
   "tp", ".snap_cutoff", "snapshot_date", "gk_gsaa_eb", "gsaa", "xgot_faced",
   ".post_cum_gsaa", ".post_cum_n", "n_st", "xi_pids"
 ))
+
+# Residual-variance lambda coupling GK identification (R/career_rapm.R)
+utils::globalVariables(c("gk_mins", "tot_mins"))

@@ -891,6 +891,47 @@ project_player_rating_asof <- function(game_logs,
 }
 
 
+#' Identify goalkeeper player IDs strictly as-of \code{reference_date}
+#'
+#' Derives goalkeeper IDs from a lineups table (\code{player_id},
+#' \code{position}, and optionally \code{match_date} / \code{minutes_played})
+#' using only appearances on or before \code{reference_date} so as-of career
+#' fits never leak future positional data.
+#'
+#' @param all_lineups Lineups data.frame/data.table.
+#' @param reference_date Optional Date cap; rows with \code{match_date > reference_date}
+#'   are ignored.
+#' @param min_gk_share Minimum share of positive minutes played as Goalkeeper
+#'   to classify a player as a GK (default \code{0.5}).
+#' @return Character vector of goalkeeper \code{player_id}s.
+#' @keywords internal
+#' @noRd
+.identify_gk_player_ids <- function(all_lineups, reference_date = NULL, min_gk_share = 0.5) {
+  if (is.null(all_lineups) || nrow(all_lineups) == 0L) return(character(0))
+  lu <- data.table::as.data.table(all_lineups)
+  if (!all(c("player_id", "position") %in% names(lu))) return(character(0))
+  sub <- data.table::data.table(
+    player_id = as.character(lu$player_id),
+    is_gk = grepl("Goalkeeper", as.character(lu$position), ignore.case = TRUE),
+    mins = if ("minutes_played" %in% names(lu)) {
+      as.numeric(lu$minutes_played)
+    } else if ("total_minutes" %in% names(lu)) {
+      as.numeric(lu$total_minutes)
+    } else {
+      rep(1, nrow(lu))
+    }
+  )
+  if (!is.null(reference_date) && "match_date" %in% names(lu)) {
+    md <- as.Date(substr(as.character(lu$match_date), 1L, 10L))
+    sub <- sub[!is.na(md) & md <= as.Date(reference_date)]
+  }
+  sub <- sub[!is.na(player_id) & is.finite(mins) & mins > 0]
+  if (nrow(sub) == 0L) return(character(0))
+  agg <- sub[, .(gk_mins = sum(mins[is_gk]), tot_mins = sum(mins)), by = player_id]
+  agg[tot_mins > 0 & (gk_mins / tot_mins) >= min_gk_share, player_id]
+}
+
+
 #' Fit career-trait Panna (decay-weighted multi-season xRAPM)
 #'
 #' Pools every splint across all seasons into one ridge plus-minus fit, weighting
@@ -923,7 +964,8 @@ project_player_rating_asof <- function(game_logs,
 #'   only when \code{fixed_lambda} is \code{NULL}. The as-of-date snapshot build
 #'   passes the sample-size formula (\code{16.67 * n_obs^-0.58}) so each reference
 #'   date gets a sample-appropriate lambda without re-running CV. \code{n_obs} is
-#'   the count of valid (finite) splint observations actually fed to the fit.
+#'   the count of valid (finite) splint observations actually fed to the fit (or
+#'   Kish effective sample size when \code{use_neff_lambda = TRUE}).
 #' @param prior_halflife_days Half-life (days) for decaying inactive players'
 #'   priors toward `0` once `days_since_last > prior_grace_days`. Defaults to
 #'   `halflife_days` (365d) so retired players' priors decay alongside their
@@ -945,8 +987,22 @@ project_player_rating_asof <- function(game_logs,
 #'   \code{mu_age(a_now) - mu_age(a_last)}).
 #' @param all_lineups Optional cross-league lineups table passed to
 #'   \code{.compute_player_last_match_date()} (and used as EMA-lag fallback when
-#'   \code{apply_age_curve = TRUE}) so cross-league transfers never masquerade
-#'   as inactivity gaps.
+#'   \code{apply_age_curve = TRUE}, and to identify goalkeepers strictly
+#'   \code{<= reference_date} when \code{gk_player_ids} is \code{NULL}).
+#' @param def_penalty_mult,gk_player_ids,gk_off_penalty_mult,gk_def_penalty_mult
+#'   Residual-variance lambda coupling parameters passed through to
+#'   \code{\link{fit_rapm_with_prior}} (all default to \code{1.0} / \code{NULL}
+#'   for backward compatibility; see \code{xrapm_coupled_config()}).
+#' @param prior_scale_off,prior_scale_def,prior_scale_gk_off,prior_scale_gk_def
+#'   Optional per-block prior de-attenuation multipliers passed through to
+#'   \code{\link{fit_rapm_with_prior}} (default \code{1.0}).
+#' @param use_neff_lambda Logical; when \code{TRUE} and \code{lambda_formula}
+#'   is used without an explicit \code{fixed_lambda}, evaluates
+#'   \code{lambda_neff_mult * lambda_formula(.n_obs_eff(rapm_data))} using Kish
+#'   effective sample size instead of raw observation count (default \code{FALSE}).
+#' @param lambda_neff_mult Positive multiplier applied when
+#'   \code{use_neff_lambda = TRUE} (default \code{1.0}; OOS-validated value
+#'   \code{XRAPM_LAMBDA_NEFF_MULT} = \code{2.0}).
 #'
 #' @return List with \code{model} (the xRAPM fit), \code{ratings} (data.table:
 #'   \code{player_id, player_name, panna, panna_offense, panna_defense,
@@ -962,7 +1018,17 @@ fit_career_rapm <- function(splint_data, match_dates, skill_spm = NULL,
                             dob = NULL,
                             apply_age_curve = FALSE,
                             age_mode = c("ema_lag", "gap"),
-                            all_lineups = NULL) {
+                            all_lineups = NULL,
+                            def_penalty_mult = 1.0,
+                            gk_player_ids = NULL,
+                            gk_off_penalty_mult = 1.0,
+                            gk_def_penalty_mult = 1.0,
+                            prior_scale_off = 1.0,
+                            prior_scale_def = 1.0,
+                            prior_scale_gk_off = prior_scale_off,
+                            prior_scale_gk_def = prior_scale_def,
+                            use_neff_lambda = FALSE,
+                            lambda_neff_mult = 1.0) {
   stopifnot(is.list(splint_data), !is.null(splint_data$splints), halflife_days > 0)
   age_mode <- match.arg(age_mode)
 
@@ -1035,19 +1101,45 @@ fit_career_rapm <- function(splint_data, match_dates, skill_spm = NULL,
     }
   }
 
-  # 4. Fit career xRAPM = Panna. Derive lambda from the sample-size formula when
-  #    requested (and no explicit fixed_lambda), using the actual valid-obs count.
-  if (is.null(fixed_lambda) && !is.null(lambda_formula)) {
-    n_obs <- sum(!is.na(rapm_data$y) & is.finite(rapm_data$y))
-    fixed_lambda <- lambda_formula(n_obs)
-    cli::cli_alert_info(
-      "Fixed lambda from formula: n_obs={n_obs} -> lambda={round(fixed_lambda, 5)}")
+  # Resolve leak-free GK IDs strictly <= reference_date when GK coupling or
+  # GK-specific prior scaling is requested and gk_player_ids wasn't passed.
+  needs_gk <- (gk_off_penalty_mult != 1.0) || (gk_def_penalty_mult != 1.0) ||
+    (prior_scale_gk_off != prior_scale_off) || (prior_scale_gk_def != prior_scale_def)
+  if (is.null(gk_player_ids) && needs_gk && !is.null(all_lineups)) {
+    gk_player_ids <- .identify_gk_player_ids(all_lineups, reference_date = reference_date)
   }
-  model <- fit_rapm_with_prior(rapm_data, offense_prior = offense_prior,
-                               defense_prior = defense_prior, alpha = 0,
-                               nfolds = nfolds, use_weights = TRUE,
-                               penalize_covariates = FALSE,
-                               fixed_lambda = fixed_lambda)
+
+  # 4. Fit career xRAPM = Panna. Derive lambda from the sample-size formula when
+  #    requested (and no explicit fixed_lambda), using either raw n_obs or Kish
+  #    effective sample size n_eff (when use_neff_lambda = TRUE).
+  if (is.null(fixed_lambda) && !is.null(lambda_formula)) {
+    if (isTRUE(use_neff_lambda)) {
+      n_eff <- .n_obs_eff(rapm_data, use_weights = TRUE)
+      fixed_lambda <- lambda_neff_mult * lambda_formula(n_eff)
+      cli::cli_alert_info(
+        "Fixed lambda from Kish n_eff: n_eff={round(n_eff)} (x{lambda_neff_mult}) -> lambda={round(fixed_lambda, 5)}")
+    } else {
+      n_obs <- sum(!is.na(rapm_data$y) & is.finite(rapm_data$y))
+      fixed_lambda <- lambda_formula(n_obs)
+      cli::cli_alert_info(
+        "Fixed lambda from formula: n_obs={n_obs} -> lambda={round(fixed_lambda, 5)}")
+    }
+  }
+  model <- fit_rapm_with_prior(
+    rapm_data, offense_prior = offense_prior,
+    defense_prior = defense_prior, alpha = 0,
+    nfolds = nfolds, use_weights = TRUE,
+    penalize_covariates = FALSE,
+    fixed_lambda = fixed_lambda,
+    def_penalty_mult = def_penalty_mult,
+    gk_player_ids = gk_player_ids,
+    gk_off_penalty_mult = gk_off_penalty_mult,
+    gk_def_penalty_mult = gk_def_penalty_mult,
+    prior_scale_off = prior_scale_off,
+    prior_scale_def = prior_scale_def,
+    prior_scale_gk_off = prior_scale_gk_off,
+    prior_scale_gk_def = prior_scale_gk_def
+  )
 
   ratings <- data.table::as.data.table(extract_xrapm_ratings(model))
   data.table::setnames(ratings, c("xrapm", "offense", "defense"),
