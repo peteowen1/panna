@@ -14,9 +14,11 @@
 # cv.glmnet for every date.
 #
 # Inputs: cache-opta/03_splints.rds, cache-skills/03_skill_spm.rds (fallback/burn-in),
-# cache-skills/03_skill_spm_asof.rds (expanding-window, preferred), opta_fixtures.parquet.
+# cache-skills/03_skill_spm_asof.rds (expanding-window, preferred), opta_fixtures.parquet,
+# opta_lineups.parquet, opta_xmetrics_bymatch.parquet (for causal EB Finishing + GK GSAA).
 # Output: career_panna_asof.parquet (player_id, ref_date, panna, panna_offense,
-# panna_defense, total_minutes, sign_convention), optionally uploaded to the
+# panna_defense, panna_xg, panna_xg_offense, panna_xg_defense, panna_finishing,
+# panna_gsaa, total_minutes, sign_convention), optionally uploaded to the
 # ratings-data release. sign_convention lets every consumer abort on a stale
 # or unmarked file (see .assert_career_panna_sign_convention(), panna#F1
 # 2026-09-07/11); a `prev` file tagged with a mismatched/missing convention is
@@ -51,6 +53,7 @@ upload      <- if (exists("upload_career_panna_asof")) upload_career_panna_asof 
 resume      <- if (exists("asof_resume", inherits = FALSE)) asof_resume else TRUE
 use_coupled <- if (exists("use_coupled_xrapm")) use_coupled_xrapm else TRUE
 coupled_cfg <- if (isTRUE(use_coupled)) xrapm_coupled_config() else NULL
+use_finishing_gsaa <- if (exists("use_finishing_gsaa")) use_finishing_gsaa else TRUE
 
 # Sample-size lambda formula (validated on pruned data; see _validate_lambda_pruned.R).
 lambda_formula <- if (exists("asof_lambda_formula", inherits = FALSE)) asof_lambda_formula else
@@ -108,14 +111,37 @@ if (is.null(skill_spm_asof) || length(skill_spm_asof) == 0) {
   skill_spm_asof[[as.character(chosen)]]
 }
 
-fx <- as.data.table(read_parquet(fx_path))[, .(match_id, match_date = as.Date(match_date))][!is.na(match_date)]
+fx <- as.data.table(read_parquet(fx_path))[, .(match_id = as.character(match_id), match_date = as.Date(match_date))][!is.na(match_date)]
+fx <- unique(fx, by = "match_id")
 lineups_path <- file.path(opta_dir, "opta_lineups.parquet")
 all_lu <- if (file.exists(lineups_path)) {
-  as.data.table(read_parquet(lineups_path, col_select = c("player_id", "position", "match_date", "minutes_played")))
+  lu_tmp <- as.data.table(read_parquet(lineups_path, col_select = c("player_id", "position", "match_date", "minutes_played")))
+  lu_tmp[, match_date := as.Date(substr(as.character(match_date), 1L, 10L))]
+  lu_tmp
 } else NULL
 if (isTRUE(use_coupled) && is.null(all_lu)) {
   warning("use_coupled_xrapm = TRUE but opta_lineups.parquet is missing -- GK coupling will match 0 GKs.",
           call. = FALSE)
+}
+xmetrics_path <- file.path(opta_dir, "opta_xmetrics_bymatch.parquet")
+xm_narrow <- if (isTRUE(use_finishing_gsaa) && file.exists(xmetrics_path)) {
+  xm_tmp <- as.data.table(read_parquet(xmetrics_path, col_select = c(
+    "player_id", "match_id", "minutes", "shots", "npgoals", "npxg",
+    "xgot_faced", "goals_conceded"
+  )))
+  xm_tmp[, match_id := as.character(match_id)]
+  xm_tmp[fx, match_date := i.match_date, on = "match_id"]
+  xm_tmp[!is.na(match_date)]
+} else NULL
+if (isTRUE(use_finishing_gsaa) && is.null(xm_narrow)) {
+  msg <- paste0(
+    "use_finishing_gsaa = TRUE but opta_xmetrics_bymatch.parquet is missing at ", xmetrics_path,
+    " -- career_panna_asof snapshots would omit shooter finishing and GK GSAA."
+  )
+  if (isTRUE(upload) && !tolower(Sys.getenv("PANNA_PUBLISH_DISABLED", "")) %in% c("true", "1")) {
+    stop(msg, call. = FALSE)
+  }
+  warning(msg, call. = FALSE)
 }
 # Bound the grid by SPLINT coverage (the RAPM era ~2015+), NOT the full fixtures
 # history — opta_fixtures contains historical matches back to ~2000 that have no
@@ -152,16 +178,18 @@ if (isTRUE(resume) && file.exists(out_path)) {
   cand <- as.data.table(read_parquet(out_path))
   cand_tag <- if ("sign_convention" %in% names(cand)) unique(cand$sign_convention) else NA_character_
   cand_tag_desc <- if (length(cand_tag) != 1L || is.na(cand_tag)) "<untagged>" else sQuote(cand_tag)
-  if (length(cand_tag) == 1L && identical(cand_tag, CAREER_PANNA_SIGN_CONVENTION)) {
+  has_fg_cols <- !isTRUE(use_finishing_gsaa) || is.null(xm_narrow) ||
+    all(c("panna_xg", "panna_finishing", "panna_gsaa") %in% names(cand))
+  if (length(cand_tag) == 1L && identical(cand_tag, CAREER_PANNA_SIGN_CONVENTION) && isTRUE(has_fg_cols)) {
     prev <- cand
     done <- as.character(unique(prev$ref_date))
     cat(sprintf("  resume: %d snapshots already in %s — skipping those dates\n",
                 length(done), basename(out_path)))
   } else {
-    cat(sprintf(paste0("  resume SKIPPED: %s is tagged %s (expected %s) — ",
+    cat(sprintf(paste0("  resume SKIPPED: %s is tagged %s (expected %s; fin_gsaa_cols=%s) — ",
                        "discarding it and doing a full regen so old- and ",
-                       "new-convention snapshots don't mix in one file.\n"),
-                basename(out_path), cand_tag_desc, sQuote(CAREER_PANNA_SIGN_CONVENTION)))
+                       "new-schema snapshots don't mix in one file.\n"),
+                basename(out_path), cand_tag_desc, sQuote(CAREER_PANNA_SIGN_CONVENTION), isTRUE(has_fg_cols)))
   }
 }
 
@@ -195,17 +223,25 @@ for (i in seq_along(ref_dates)) {
                       prior_scale_off = coupled_cfg$prior_scale_off,
                       prior_scale_def = coupled_cfg$prior_scale_def,
                       prior_scale_gk_off = coupled_cfg$prior_scale_gk_off,
-                      prior_scale_gk_def = coupled_cfg$prior_scale_gk_def)
+                      prior_scale_gk_def = coupled_cfg$prior_scale_gk_def,
+                      match_xmetrics = xm_narrow,
+                      include_finishing_gsaa = isTRUE(use_finishing_gsaa) && !is.null(xm_narrow))
     } else {
       fit_career_rapm(sd2, fx, skill_spm = snapshot_skill_spm, halflife_days = halflife,
                       reference_date = D, min_minutes = MIN_MINUTES_RAPM_FIT,
-                      lambda_formula = lambda_formula)
+                      lambda_formula = lambda_formula,
+                      all_lineups = all_lu,
+                      match_xmetrics = xm_narrow,
+                      include_finishing_gsaa = isTRUE(use_finishing_gsaa) && !is.null(xm_narrow))
     },
     error = function(e) { message("  FIT FAILED ", D, ": ", conditionMessage(e)); NULL })
   if (is.null(res)) next
 
-  r <- as.data.table(res$ratings)[
-    , .(player_id, ref_date = D, panna, panna_offense, panna_defense, total_minutes)]
+  r <- as.data.table(res$ratings)[, .(
+    player_id, ref_date = D, panna, panna_offense, panna_defense,
+    panna_xg, panna_xg_offense, panna_xg_defense, panna_finishing, panna_gsaa,
+    total_minutes
+  )]
   out[[as.character(D)]] <- r
   cat(sprintf("[%d/%d] %s: %d players (%d matches), skill_spm cutoff_year=%s, %.1f min\n",
               i, length(ref_dates), as.character(D), nrow(r), length(keep),

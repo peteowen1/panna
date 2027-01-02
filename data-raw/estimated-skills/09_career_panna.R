@@ -6,11 +6,17 @@
 # per player, as-of-now: "how good is this player / next-game impact".
 #
 # Inputs (both present after the skills pipeline): cache-opta/03_splints.rds (RAPM
-# splints), cache-skills/03_skill_spm.rds (career-trait SPM prior), and
-# opta_fixtures.parquet (exact match dates for the recency decay).
+# splints), cache-skills/03_skill_spm.rds (career-trait SPM prior),
+# opta_fixtures.parquet (exact match dates for the recency decay), and
+# opta_xmetrics_bymatch.parquet (strictly causal era-calibrated Gamma-Poisson EB
+# finishing + GK GSAA post-shot conversion components).
 # Output: career_panna.parquet (player_id, player_name, panna, panna_offense,
-# panna_defense, total_minutes, sign_convention), optionally uploaded to the
-# ratings-data release. sign_convention lets every consumer abort on a stale
+# panna_defense, panna_xg, panna_xg_offense, panna_xg_defense, panna_finishing,
+# panna_gsaa, total_minutes, sign_convention), optionally uploaded to the
+# ratings-data release. `panna = panna_xg + panna_finishing + panna_gsaa` is the
+# exact telescoping Total Goal Impact rating (`panna_offense = panna_xg_offense +
+# panna_finishing`, `panna_defense = panna_xg_defense + panna_gsaa`).
+# sign_convention lets every consumer abort on a stale
 # or unmarked file instead of silently reading an inverted panna_defense
 # (see .assert_career_panna_sign_convention(), panna#F1 2026-09-07/11).
 
@@ -34,6 +40,10 @@ prior_grace    <- if (exists("panna_prior_grace_days")) panna_prior_grace_days e
 # Residual-variance lambda coupling + Kish n_eff + per-block prior scaling
 # (panna#619, 3-season strict chronological OOS: 33/33 metric-season wins).
 use_coupled <- if (exists("use_coupled_xrapm")) use_coupled_xrapm else TRUE
+# Exact telescoping post-shot layer: EB Finishing (k=50) + GK Shot-Stopping GSAA
+# (k=200) with causal era calibration (3-season strict OOS: p_win=0.995 on npGD,
+# p_win=1.000 on total GD, 3/3 seasons positive, slopes a=0.98/b=1.00/c=1.02).
+use_finishing_gsaa <- if (exists("use_finishing_gsaa")) use_finishing_gsaa else TRUE
 upload   <- if (exists("upload_career_panna")) upload_career_panna else FALSE
 
 splints_path <- file.path(cache_opta, "03_splints.rds")
@@ -53,16 +63,35 @@ cat(sprintf("  splint matches: %d | fixtures: %d | skill-SPM players: %d (unifie
             nrow(skill_spm$offense_spm_ratings),
             isTRUE(skill_spm$unified_features), isTRUE(skill_spm$used_epr)))
 
-cat(sprintf("\n=== Fitting career Panna (halflife %dd, prior decay %dd after %dd grace, apply_age_curve=TRUE, coupled=%s) ===\n",
-            halflife, prior_halflife, prior_grace, isTRUE(use_coupled)))
+cat(sprintf("\n=== Fitting career Panna (halflife %dd, prior decay %dd after %dd grace, apply_age_curve=TRUE, coupled=%s, fin_gsaa=%s) ===\n",
+            halflife, prior_halflife, prior_grace, isTRUE(use_coupled), isTRUE(use_finishing_gsaa)))
 players_path <- file.path(opta_dir, "opta_players.parquet")
 dob_tbl <- if (file.exists(players_path)) {
   as.data.table(read_parquet(players_path, col_select = c("player_id", "dob")))
 } else NULL
 lineups_path <- file.path(opta_dir, "opta_lineups.parquet")
 all_lu <- if (file.exists(lineups_path)) {
-  as.data.table(read_parquet(lineups_path, col_select = c("player_id", "position", "match_date", "minutes_played")))
+  lu_tmp <- as.data.table(read_parquet(lineups_path, col_select = c("player_id", "position", "match_date", "minutes_played")))
+  lu_tmp[, match_date := as.Date(substr(as.character(match_date), 1L, 10L))]
+  lu_tmp
 } else NULL
+xmetrics_path <- file.path(opta_dir, "opta_xmetrics_bymatch.parquet")
+xm_narrow <- if (isTRUE(use_finishing_gsaa) && file.exists(xmetrics_path)) {
+  as.data.table(read_parquet(xmetrics_path, col_select = c(
+    "player_id", "match_id", "minutes", "shots", "npgoals", "npxg",
+    "xgot_faced", "goals_conceded"
+  )))
+} else NULL
+if (isTRUE(use_finishing_gsaa) && is.null(xm_narrow)) {
+  msg <- paste0(
+    "use_finishing_gsaa = TRUE but opta_xmetrics_bymatch.parquet is missing at ", xmetrics_path,
+    " -- career Panna would omit shooter finishing and GK shot-stopping (GSAA)."
+  )
+  if (isTRUE(upload) && !tolower(Sys.getenv("PANNA_PUBLISH_DISABLED", "")) %in% c("true", "1")) {
+    stop(msg, call. = FALSE)
+  }
+  warning(msg, call. = FALSE)
+}
 
 if (isTRUE(use_coupled)) {
   cfg <- xrapm_coupled_config()
@@ -92,7 +121,9 @@ if (isTRUE(use_coupled)) {
                          prior_scale_off = cfg$prior_scale_off,
                          prior_scale_def = cfg$prior_scale_def,
                          prior_scale_gk_off = cfg$prior_scale_gk_off,
-                         prior_scale_gk_def = cfg$prior_scale_gk_def)
+                         prior_scale_gk_def = cfg$prior_scale_gk_def,
+                         match_xmetrics = xm_narrow,
+                         include_finishing_gsaa = isTRUE(use_finishing_gsaa) && !is.null(xm_narrow))
   meta <- res$model$panna_metadata
   cat(sprintf("  coupled fit: n_gk_players=%d | lambda_off_eff=%.5f | lambda_def_eff=%.5f | prior_scale=%.2f/%.2f (GK %.2f/%.2f)\n",
               meta$n_gk_players %||% 0L, meta$lambda_off_eff %||% NA_real_, meta$lambda_def_eff %||% NA_real_,
@@ -108,16 +139,36 @@ if (isTRUE(use_coupled)) {
                          prior_grace_days = prior_grace,
                          dob = dob_tbl,
                          apply_age_curve = TRUE,
-                         all_lineups = all_lu)
+                         all_lineups = all_lu,
+                         match_xmetrics = xm_narrow,
+                         include_finishing_gsaa = isTRUE(use_finishing_gsaa) && !is.null(xm_narrow))
 }
-panna <- res$ratings[, .(player_id, player_name, panna, panna_offense, panna_defense, total_minutes)]
+if (!is.null(res$finishing_gsaa_metadata)) {
+  fgm <- res$finishing_gsaa_metadata
+  cat(sprintf("  finishing/GSAA layer: k_fin=%g | k_gk=%g | n_gk=%d | avg_gc_p90=%.3f | r_sh=%.4f | r_gk=%.4f\n",
+              fgm$k_fin, fgm$k_gk, fgm$n_gk, fgm$avg_gc_p90, fgm$r_sh, fgm$r_gk))
+}
+panna <- res$ratings[, .(
+  player_id, player_name, panna, panna_offense, panna_defense,
+  panna_xg, panna_xg_offense, panna_xg_defense, panna_finishing, panna_gsaa,
+  total_minutes
+)]
 panna[, sign_convention := CAREER_PANNA_SIGN_CONVENTION]
 
 cat(sprintf("\nCareer Panna: %d players | as-of %s\n", nrow(panna), as.character(res$reference_date)))
 cat("Top 15:\n")
 print(panna[order(-panna)][1:15, .(player_name, panna = round(panna, 3),
+            xg = round(panna_xg, 3), fin = round(panna_finishing, 3), gsaa = round(panna_gsaa, 3),
             off = round(panna_offense, 3), def = round(panna_defense, 3),
             mins = round(total_minutes))], row.names = FALSE)
+if (any(panna$panna_gsaa != 0)) {
+  cat("\nTop 10 Goalkeepers:\n")
+  p_ranked <- panna[player_id != "replacement"][order(-panna)][, all_rk := .I]
+  print(p_ranked[panna_gsaa != 0][1:min(10L, .N), .(
+    all_rk, player_name, panna = round(panna, 3), xg = round(panna_xg, 3),
+    gsaa = round(panna_gsaa, 3), mins = round(total_minutes)
+  )], row.names = FALSE)
+}
 
 out <- file.path(opta_dir, "career_panna.parquet")
 arrow::write_parquet(as.data.frame(panna), out)
