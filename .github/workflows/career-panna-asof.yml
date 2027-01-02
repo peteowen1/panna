@@ -87,6 +87,7 @@ jobs:
           gh release download predictions-cache -R peteowen1/pannadata -p 03_skill_spm.rds -D data-raw/cache-skills
           gh release download predictions-cache -R peteowen1/pannadata -p 03_skill_spm_asof.rds -D data-raw/cache-skills
           gh release download opta-latest -R peteowen1/pannadata -p opta_fixtures.parquet -D ../pannadata/data/opta
+          gh release download opta-latest -R peteowen1/pannadata -p opta_lineups.parquet -D ../pannadata/data/opta
           gh release download ratings-data -R peteowen1/pannadata -p career_panna_asof.parquet -D /tmp/pub
           gh release download ratings-data -R peteowen1/pannadata -p career_panna.parquet -D /tmp/pub
           ls -la data-raw/cache-opta data-raw/cache-skills ../pannadata/data/opta /tmp/pub
@@ -103,6 +104,7 @@ jobs:
           gh release download predictions-cache -R peteowen1/pannadata -p 04_rapm.rds -D data-raw/cache-opta
           gh release download predictions-cache -R peteowen1/pannadata -p 02_skill_features.2026-09-03.rds -D /tmp
           mv /tmp/02_skill_features.2026-09-03.rds data-raw/cache-skills/02_skill_features.rds
+          gh release download opta-latest -R peteowen1/pannadata -p opta_epr_weekly.parquet -D ../pannadata/data/opta
           cp data-raw/cache-skills/03_skill_spm.rds /tmp/live_prior.rds
           cp data-raw/cache-skills/03_skill_spm_asof.rds /tmp/old_asof_prior.rds
           Rscript -e "skill_spm_use_decayed_target <- FALSE; asof_resume <- FALSE; source('data-raw/estimated-skills/03_skill_spm.R')" 2>&1 | tee /tmp/prior.log

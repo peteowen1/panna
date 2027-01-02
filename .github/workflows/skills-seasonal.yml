@@ -27,6 +27,10 @@ on:
         description: 'Upload to predictions-cache (main only)'
         type: boolean
         default: false
+      refit_asof_prior:
+        description: 'Refit all cutoff years of 03_skill_spm_asof.rds (asof_resume=FALSE; needed on a deliberate prior-model upgrade)'
+        type: boolean
+        default: false
 
 concurrency:
   group: skills-seasonal-${{ github.ref }}
@@ -512,7 +516,8 @@ jobs:
           need <- c("opta_match_stats.parquet", "opta-catalog.json", "opta_player_stats.parquet",
                     "opta_fixtures.parquet")
           for (f in need) vb_download(repo, tag, f, file.path(opta_dir, f), manifest = manifest)
-          for (f in c("opta_skills.parquet", "opta_xmetrics.parquet", "opta_xmetrics_bymatch.parquet")) {
+          for (f in c("opta_skills.parquet", "opta_xmetrics.parquet", "opta_xmetrics_bymatch.parquet",
+                      "opta_epr_weekly.parquet")) {
             tryCatch(vb_download(repo, tag, f, file.path(opta_dir, f), manifest = manifest),
                      vb_error = function(e) cli::cli_alert_warning("optional {f}: {conditionMessage(e)}"))
           }
@@ -568,6 +573,7 @@ jobs:
         env:
           PANNADATA_DIR: ${{ runner.temp }}/pannadata
           XMETRICS_SOURCE: remote
+          REFIT_ASOF_PRIOR: ${{ inputs.refit_asof_prior && 'true' || 'false' }}
         run: |
           cat > /tmp/stage.R << 'EOF'
           args <- commandArgs(TRUE); stage <- args[1]
@@ -575,6 +581,9 @@ jobs:
           devtools::load_all()
           pannadata_dir(pannadata_path)
           opta_data_dir(file.path(pannadata_path, "opta"))
+          if (identical(Sys.getenv("REFIT_ASOF_PRIOR"), "true")) {
+            asof_resume <- FALSE
+          }
           if (stage == "04c") {
             source("data-raw/pipeline_utils.R")
             source("data-raw/player-ratings-opta/04c_rapm_decayed.R")
@@ -666,7 +675,8 @@ jobs:
           need <- c("opta_match_stats.parquet", "opta-catalog.json", "opta_player_stats.parquet",
                     "opta_fixtures.parquet")
           for (f in need) vb_download(repo, tag, f, file.path(opta_dir, f), manifest = manifest)
-          for (f in c("opta_skills.parquet", "opta_xmetrics.parquet", "opta_xmetrics_bymatch.parquet")) {
+          for (f in c("opta_skills.parquet", "opta_xmetrics.parquet", "opta_xmetrics_bymatch.parquet",
+                      "opta_epr_weekly.parquet")) {
             tryCatch(vb_download(repo, tag, f, file.path(opta_dir, f), manifest = manifest),
                      vb_error = function(e) cli::cli_alert_warning("optional {f}: {conditionMessage(e)}"))
           }

@@ -37,6 +37,47 @@ use_xmetrics_features <- if (exists("use_xmetrics_features")) use_xmetrics_featu
 # the league term. See panna#257.
 spm_league_fe <- if (exists("spm_league_fe")) spm_league_fe else FALSE
 
+# Unified Unconstrained Prior + on-ball EPR (panna#619, 3-season strict OOS:
+# 33/33 metric-season wins, Player Total r 0.4516 -> 0.4971, Def r 0.2837 ->
+# 0.3446, GK Off r 0.4373 -> 0.5121, Match RMSE -0.00360, p_win = 1.0000).
+# Plain exists() so driver globals reach this script through source(local=TRUE).
+spm_unified_features <- if (exists("spm_unified_features")) spm_unified_features else TRUE
+spm_sign_constraints <- if (exists("spm_sign_constraints")) spm_sign_constraints else !isTRUE(spm_unified_features)
+spm_use_epr          <- if (exists("spm_use_epr")) spm_use_epr else isTRUE(spm_unified_features)
+
+# Low-memory DuckDB query against the 900 MB opta_epr_weekly.parquet: pulls
+# only the single latest (epr_offensive, epr_defensive) snapshot per player_id
+# on or before `max_date` (or overall latest when `max_date` is NULL), avoiding
+# full-table materialization on 16 GB GHA runners.
+.load_epr_asof_duckdb <- function(epr_path, max_date = NULL) {
+  if (is.null(epr_path) || !file.exists(epr_path)) return(NULL)
+  con <- DBI::dbConnect(duckdb::duckdb())
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+  p_norm <- normalizePath(epr_path, winslash = "/", mustWork = TRUE)
+  where_date <- if (!is.null(max_date) && !is.na(as.Date(max_date))) {
+    sprintf("AND snapshot_date <= DATE '%s'", format(as.Date(max_date), "%Y-%m-%d"))
+  } else ""
+  sql <- sprintf(
+    "SELECT player_id, epr_offensive, epr_defensive
+     FROM (
+       SELECT player_id, epr_offensive, epr_defensive, snapshot_date,
+              ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY snapshot_date DESC) AS rn
+       FROM '%s'
+       WHERE player_id IS NOT NULL %s
+     ) WHERE rn = 1",
+    p_norm, where_date
+  )
+  out <- DBI::dbGetQuery(con, sql)
+  if (!nrow(out)) return(NULL)
+  out$player_id <- as.character(out$player_id)
+  out$epr_offensive <- as.numeric(out$epr_offensive)
+  out$epr_defensive <- as.numeric(out$epr_defensive)
+  out
+}
+
+cat(sprintf("Skill-SPM mode: unified_features=%s | sign_constraints=%s | use_epr=%s\n",
+            isTRUE(spm_unified_features), isTRUE(spm_sign_constraints), isTRUE(spm_use_epr)))
+
 # 3. Load Data ----
 
 cat("\n=== Loading Data ===\n")
@@ -83,6 +124,7 @@ skill_features <- readRDS(file.path(cache_dir, "02_skill_features.rds"))
 rapm_results <- readRDS(rapm_target_path)
 
 rapm_ratings <- rapm_results$ratings
+rapm_anchor_date <- rapm_results$reference_date %||% NULL
 # Free memory
 rm(rapm_results); gc(verbose = FALSE)
 cat("Players with skill features:", nrow(skill_features), "\n")
@@ -147,6 +189,40 @@ if (!"player_name" %in% names(player_stats)) {
 # Ensure mins_per_90 exists (needed by fit_spm_model weight logic)
 if (!"mins_per_90" %in% names(player_stats)) {
   player_stats$mins_per_90 <- player_stats$total_minutes / 90
+}
+
+# Optional on-ball EPR join (panna#619 Unified Unconstrained Prior).
+# Mirrors fit_expanding_skill_spm(): 0-imputation + has_epr indicator so
+# players without EPR coverage are scored cleanly rather than dropped.
+epr_weekly_path <- file.path(opta_data_dir(), "opta_epr_weekly.parquet")
+used_epr <- FALSE
+if (isTRUE(spm_use_epr)) {
+  if (file.exists(epr_weekly_path)) {
+    epr_live <- .load_epr_asof_duckdb(epr_weekly_path, max_date = rapm_anchor_date)
+    if (!is.null(epr_live) && nrow(epr_live) > 0L) {
+      ps_dt <- data.table::as.data.table(player_stats)
+      ps_dt[, player_id := as.character(player_id)]
+      for (.ec in intersect(c("epr_offensive", "epr_defensive", "has_epr"), names(ps_dt))) {
+        ps_dt[, (.ec) := NULL]
+      }
+      ps_dt <- merge(ps_dt, data.table::as.data.table(epr_live), by = "player_id", all.x = TRUE)
+      ps_dt[, `:=`(
+        has_epr = as.numeric(is.finite(epr_offensive) & is.finite(epr_defensive)),
+        epr_offensive = data.table::fifelse(is.finite(epr_offensive), epr_offensive, 0),
+        epr_defensive = data.table::fifelse(is.finite(epr_defensive), epr_defensive, 0)
+      )]
+      player_stats <- as.data.frame(ps_dt)
+      used_epr <- TRUE
+      cat(sprintf("Attached on-ball EPR for %.1f%% of players (%d / %d; anchor %s)\n",
+                  100 * mean(player_stats$has_epr > 0), sum(player_stats$has_epr > 0),
+                  nrow(player_stats), as.character(rapm_anchor_date %||% "latest")))
+      rm(epr_live, ps_dt)
+    } else {
+      cli::cli_warn("spm_use_epr = TRUE but {.file {epr_weekly_path}} returned 0 rows -- proceeding without EPR.")
+    }
+  } else {
+    cli::cli_warn("spm_use_epr = TRUE but {.file {epr_weekly_path}} is missing -- proceeding without EPR.")
+  }
 }
 
 # Join with RAPM for training
@@ -275,14 +351,17 @@ cat("\n=== Fitting Separate Offense/Defense SPM ===\n")
 # Offense
 offense_train <- spm_train_data %>% mutate(rapm = offense)
 
-# Column sets + defense sign constraints live in ONE place (R/spm_opta.R:
-# .skill_spm_offense_cols() / .skill_spm_defense_cols() /
-# .skill_spm_defense_constraints()) shared with the expanding-window as-of
-# fit (R/spm_asof.R's fit_expanding_skill_spm(), FABLE-ASOF-EXPERIMENTS.md
-# sec 4) so the two can never drift apart — hand-copied O/D feature lists
-# are a recurring drift bug in this repo (see .spm_opta_predictor_cols()'s
-# own history in the psr-skills.md gotcha).
-offense_cols <- .skill_spm_offense_cols(spm_train_data)
+# Column sets live in ONE place (R/spm_opta.R) shared with the expanding-window
+# as-of fit (R/spm_asof.R's fit_expanding_skill_spm()) so the two can never
+# drift apart. Under panna#619 (spm_unified_features = TRUE), BOTH offense and
+# defense use the full unified predictor set (.spm_unified_predictor_cols():
+# offense + defense + xMetrics + 4-pillar GK + position dummies + optional EPR)
+# without hand-splitting or hard defense sign constraints.
+if (isTRUE(spm_unified_features)) {
+  offense_cols <- .spm_unified_predictor_cols(spm_train_data, include_epr = used_epr)
+} else {
+  offense_cols <- .skill_spm_offense_cols(spm_train_data)
+}
 
 # LEAGUE FIXED EFFECTS ON THE O/D MODELS (panna#257).
 #
@@ -353,7 +432,11 @@ offense_spm_xgb <- fit_spm_xgb(offense_train, predictor_cols = offense_cols,
 # Defense
 defense_train <- spm_train_data %>% mutate(rapm = defense)
 
-defense_cols <- .skill_spm_defense_cols(spm_train_data)
+if (isTRUE(spm_unified_features)) {
+  defense_cols <- .spm_unified_predictor_cols(spm_train_data, include_epr = used_epr)
+} else {
+  defense_cols <- .skill_spm_defense_cols(spm_train_data)
+}
 # Same league dummies as the offence half, on the same levels (built above).
 if (length(lg_cols)) {
   defense_train <- .spm_league_dummies(defense_train, levels = lg_levels)$data
@@ -361,14 +444,16 @@ if (length(lg_cols)) {
 }
 
 cat("\n--- Defense Elastic Net ---\n")
-# Directional sign constraints — same logic as Opta SPM step 05.
-# sign convention (Pete, 2026-09-03): defense positive = good, so "good
-# defense" features must have coef >= 0 (more = better defender); "bad
-# defense" features get coef <= 0. (Swapped from the pre-flip negative=good
-# constraint.)
-defense_constraints <- .skill_spm_defense_constraints()
-def_lower <- setNames(rep(0, length(defense_constraints$good)), defense_constraints$good)
-def_upper <- setNames(rep(0, length(defense_constraints$bad)),  defense_constraints$bad)
+if (isTRUE(spm_sign_constraints)) {
+  # Legacy directional sign constraints (opt-in via spm_sign_constraints = TRUE
+  # or spm_unified_features = FALSE). sign convention: defense positive = good.
+  defense_constraints <- .skill_spm_defense_constraints()
+  def_lower <- setNames(rep(0, length(defense_constraints$good)), defense_constraints$good)
+  def_upper <- setNames(rep(0, length(defense_constraints$bad)),  defense_constraints$bad)
+} else {
+  def_lower <- NULL
+  def_upper <- NULL
+}
 
 defense_spm_glmnet <- fit_spm_model(defense_train, predictor_cols = defense_cols,
                                      alpha = 0.5, nfolds = 10, weight_by_minutes = TRUE,
@@ -438,6 +523,9 @@ spm_results <- list(
     cv_rmse_xgb = cv_rmse_xgb,
     blend_weight = 0.5
   ),
+  unified_features = isTRUE(spm_unified_features),
+  sign_constraints = isTRUE(spm_sign_constraints),
+  used_epr = used_epr,
   # Read by .assert_skill_spm_sign_convention() (panna#257).
   sign_convention = CAREER_PANNA_SIGN_CONVENTION
 )
@@ -500,14 +588,26 @@ if (build_skill_spm_asof) {
     for (.y in names(skill_spm_asof))
       .assert_skill_spm_sign_convention(skill_spm_asof[[.y]],
                                         sprintf("%s, cutoff year %s", basename(skill_spm_asof_path), .y))
-    # Same reason for the target decay: a file must not mix decayed and undecayed years.
-    # Untagged years predate the knob, so they are undecayed.
+    # Same reason for the target decay and Unified Unconstrained mode: a file
+    # must not mix decayed/undecayed or legacy-split/unified cutoff years.
+    # Untagged years predate the knobs (undecayed, unified_features = FALSE,
+    # sign_constraints = TRUE).
     for (.y in names(skill_spm_asof)) {
       .hl <- skill_spm_asof[[.y]]$target_halflife_days
       if (!identical(as.numeric(.hl %||% NA), as.numeric(asof_target_halflife_days %||% NA))) {
         stop(sprintf(paste0("%s cutoff year %s was fitted with target half-life %s, but this run uses %s. ",
                             "Set asof_resume <- FALSE to refit every year."),
                      basename(skill_spm_asof_path), .y, .hl %||% "none", asof_target_halflife_days %||% "none"),
+             call. = FALSE)
+      }
+      .uf <- isTRUE(skill_spm_asof[[.y]]$unified_features)
+      .sc <- if (is.null(skill_spm_asof[[.y]]$sign_constraints)) TRUE else isTRUE(skill_spm_asof[[.y]]$sign_constraints)
+      if (!identical(.uf, isTRUE(spm_unified_features)) || !identical(.sc, isTRUE(spm_sign_constraints))) {
+        stop(sprintf(paste0("%s cutoff year %s was fitted with unified_features=%s/sign_constraints=%s, ",
+                            "but this run uses unified_features=%s/sign_constraints=%s. ",
+                            "Set asof_resume <- FALSE (or refit_asof_prior=true in workflow_dispatch) to refit every year."),
+                     basename(skill_spm_asof_path), .y, .uf, .sc,
+                     isTRUE(spm_unified_features), isTRUE(spm_sign_constraints)),
              call. = FALSE)
       }
     }
@@ -547,8 +647,21 @@ if (build_skill_spm_asof) {
       )
       if (is.null(pooled_fit)) next
 
+      epr_cut <- NULL
+      if (isTRUE(spm_use_epr) && file.exists(epr_weekly_path)) {
+        epr_max_d <- if (!is.null(pooled_fit$anchor_date) && !is.na(pooled_fit$anchor_date)) {
+          pooled_fit$anchor_date
+        } else {
+          as.Date(sprintf("%d-06-30", as.integer(Y) - 1L))
+        }
+        epr_cut <- .load_epr_asof_duckdb(epr_weekly_path, max_date = epr_max_d)
+      }
+
       skill_fit <- fit_expanding_skill_spm(
-        skill_features, pooled_fit$ratings, cutoff_year = Y, nfolds = asof_nfolds
+        skill_features, pooled_fit$ratings, cutoff_year = Y, nfolds = asof_nfolds,
+        unified_features = spm_unified_features,
+        sign_constraints = spm_sign_constraints,
+        epr_asof = epr_cut
       )
       if (is.null(skill_fit)) next
       skill_fit$target_halflife_days <- asof_target_halflife_days

@@ -49,6 +49,8 @@ prune_years <- if (exists("asof_prune_years", inherits = FALSE)) asof_prune_year
 # driver-set global through source(local = TRUE), silently skipping the upload.
 upload      <- if (exists("upload_career_panna_asof")) upload_career_panna_asof else FALSE
 resume      <- if (exists("asof_resume", inherits = FALSE)) asof_resume else TRUE
+use_coupled <- if (exists("use_coupled_xrapm")) use_coupled_xrapm else TRUE
+coupled_cfg <- if (isTRUE(use_coupled)) xrapm_coupled_config() else NULL
 
 # Sample-size lambda formula (validated on pruned data; see _validate_lambda_pruned.R).
 lambda_formula <- if (exists("asof_lambda_formula", inherits = FALSE)) asof_lambda_formula else
@@ -107,6 +109,14 @@ if (is.null(skill_spm_asof) || length(skill_spm_asof) == 0) {
 }
 
 fx <- as.data.table(read_parquet(fx_path))[, .(match_id, match_date = as.Date(match_date))][!is.na(match_date)]
+lineups_path <- file.path(opta_dir, "opta_lineups.parquet")
+all_lu <- if (file.exists(lineups_path)) {
+  as.data.table(read_parquet(lineups_path, col_select = c("player_id", "position", "match_date", "minutes_played")))
+} else NULL
+if (isTRUE(use_coupled) && is.null(all_lu)) {
+  warning("use_coupled_xrapm = TRUE but opta_lineups.parquet is missing -- GK coupling will match 0 GKs.",
+          call. = FALSE)
+}
 # Bound the grid by SPLINT coverage (the RAPM era ~2015+), NOT the full fixtures
 # history — opta_fixtures contains historical matches back to ~2000 that have no
 # splints, so fitting before splint coverage is empty/meaningless.
@@ -172,9 +182,25 @@ for (i in seq_along(ref_dates)) {
   snapshot_skill_spm <- .pick_skill_spm_asof(D)
   t0 <- Sys.time()
   res <- tryCatch(
-    fit_career_rapm(sd2, fx, skill_spm = snapshot_skill_spm, halflife_days = halflife,
-                    reference_date = D, min_minutes = MIN_MINUTES_RAPM_FIT,
-                    lambda_formula = lambda_formula),
+    if (isTRUE(use_coupled)) {
+      fit_career_rapm(sd2, fx, skill_spm = snapshot_skill_spm, halflife_days = halflife,
+                      reference_date = D, min_minutes = MIN_MINUTES_RAPM_FIT,
+                      lambda_formula = lambda_formula,
+                      use_neff_lambda = TRUE,
+                      lambda_neff_mult = coupled_cfg$lambda_neff_mult,
+                      all_lineups = all_lu,
+                      def_penalty_mult = coupled_cfg$def_penalty_mult,
+                      gk_off_penalty_mult = coupled_cfg$gk_off_penalty_mult,
+                      gk_def_penalty_mult = coupled_cfg$gk_def_penalty_mult,
+                      prior_scale_off = coupled_cfg$prior_scale_off,
+                      prior_scale_def = coupled_cfg$prior_scale_def,
+                      prior_scale_gk_off = coupled_cfg$prior_scale_gk_off,
+                      prior_scale_gk_def = coupled_cfg$prior_scale_gk_def)
+    } else {
+      fit_career_rapm(sd2, fx, skill_spm = snapshot_skill_spm, halflife_days = halflife,
+                      reference_date = D, min_minutes = MIN_MINUTES_RAPM_FIT,
+                      lambda_formula = lambda_formula)
+    },
     error = function(e) { message("  FIT FAILED ", D, ": ", conditionMessage(e)); NULL })
   if (is.null(res)) next
 

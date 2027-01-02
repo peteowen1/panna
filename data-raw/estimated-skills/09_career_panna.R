@@ -31,6 +31,9 @@ prior_grace    <- if (exists("panna_prior_grace_days")) panna_prior_grace_days e
 # could never see it — the pipeline path silently skipped every upload
 # (found 2026-07-17; the inherits=FALSE guard is only for FUNCTION-name
 # collisions like the dplyr sample_n case, not config flags).
+# Residual-variance lambda coupling + Kish n_eff + per-block prior scaling
+# (panna#619, 3-season strict chronological OOS: 33/33 metric-season wins).
+use_coupled <- if (exists("use_coupled_xrapm")) use_coupled_xrapm else TRUE
 upload   <- if (exists("upload_career_panna")) upload_career_panna else FALSE
 
 splints_path <- file.path(cache_opta, "03_splints.rds")
@@ -45,27 +48,68 @@ sd <- readRDS(splints_path)
 sd <- filter_bad_xg_data(sd, zero_xg_threshold = ZERO_XG_THRESHOLD_OPTA, verbose = FALSE)$splint_data
 skill_spm <- readRDS(spm_path)
 fixtures  <- as.data.table(read_parquet(fx_path))[, .(match_id, match_date)]
-cat(sprintf("  splint matches: %d | fixtures: %d | skill-SPM players: %d\n",
+cat(sprintf("  splint matches: %d | fixtures: %d | skill-SPM players: %d (unified=%s, epr=%s)\n",
             data.table::uniqueN(sd$splints$match_id), nrow(fixtures),
-            nrow(skill_spm$offense_spm_ratings)))
+            nrow(skill_spm$offense_spm_ratings),
+            isTRUE(skill_spm$unified_features), isTRUE(skill_spm$used_epr)))
 
-cat(sprintf("\n=== Fitting career Panna (halflife %dd, prior decay %dd after %dd grace, apply_age_curve=TRUE) ===\n",
-            halflife, prior_halflife, prior_grace))
+cat(sprintf("\n=== Fitting career Panna (halflife %dd, prior decay %dd after %dd grace, apply_age_curve=TRUE, coupled=%s) ===\n",
+            halflife, prior_halflife, prior_grace, isTRUE(use_coupled)))
 players_path <- file.path(opta_dir, "opta_players.parquet")
 dob_tbl <- if (file.exists(players_path)) {
   as.data.table(read_parquet(players_path, col_select = c("player_id", "dob")))
 } else NULL
 lineups_path <- file.path(opta_dir, "opta_lineups.parquet")
 all_lu <- if (file.exists(lineups_path)) {
-  as.data.table(read_parquet(lineups_path, col_select = c("player_id", "match_date", "minutes_played")))
+  as.data.table(read_parquet(lineups_path, col_select = c("player_id", "position", "match_date", "minutes_played")))
 } else NULL
-res <- fit_career_rapm(sd, fixtures, skill_spm = skill_spm, halflife_days = halflife,
-                       min_minutes = MIN_MINUTES_RAPM_FIT, nfolds = 10,
-                       prior_halflife_days = prior_halflife,
-                       prior_grace_days = prior_grace,
-                       dob = dob_tbl,
-                       apply_age_curve = TRUE,
-                       all_lineups = all_lu)
+
+if (isTRUE(use_coupled)) {
+  cfg <- xrapm_coupled_config()
+  if (is.null(all_lu)) {
+    msg <- paste0(
+      "use_coupled_xrapm = TRUE but opta_lineups.parquet is missing at ", lineups_path,
+      " -- GK penalty coupling (5.0x/2.0x) and GK prior scaling (0.75/1.0) would match 0 GKs."
+    )
+    if (isTRUE(upload) && !tolower(Sys.getenv("PANNA_PUBLISH_DISABLED", "")) %in% c("true", "1")) {
+      stop(msg, call. = FALSE)
+    }
+    warning(msg, call. = FALSE)
+  }
+  res <- fit_career_rapm(sd, fixtures, skill_spm = skill_spm, halflife_days = halflife,
+                         min_minutes = MIN_MINUTES_RAPM_FIT,
+                         lambda_formula = rapm_lambda_from_n,
+                         use_neff_lambda = TRUE,
+                         lambda_neff_mult = cfg$lambda_neff_mult,
+                         prior_halflife_days = prior_halflife,
+                         prior_grace_days = prior_grace,
+                         dob = dob_tbl,
+                         apply_age_curve = TRUE,
+                         all_lineups = all_lu,
+                         def_penalty_mult = cfg$def_penalty_mult,
+                         gk_off_penalty_mult = cfg$gk_off_penalty_mult,
+                         gk_def_penalty_mult = cfg$gk_def_penalty_mult,
+                         prior_scale_off = cfg$prior_scale_off,
+                         prior_scale_def = cfg$prior_scale_def,
+                         prior_scale_gk_off = cfg$prior_scale_gk_off,
+                         prior_scale_gk_def = cfg$prior_scale_gk_def)
+  meta <- res$model$panna_metadata
+  cat(sprintf("  coupled fit: n_gk_players=%d | lambda_off_eff=%.5f | lambda_def_eff=%.5f | prior_scale=%.2f/%.2f (GK %.2f/%.2f)\n",
+              meta$n_gk_players %||% 0L, meta$lambda_off_eff %||% NA_real_, meta$lambda_def_eff %||% NA_real_,
+              cfg$prior_scale_off, cfg$prior_scale_def, cfg$prior_scale_gk_off, cfg$prior_scale_gk_def))
+  if (!is.null(all_lu) && identical(meta$n_gk_players %||% 0L, 0L)) {
+    stop("Coupled career Panna matched 0 goalkeepers despite opta_lineups.parquet being present; check `position` column.",
+         call. = FALSE)
+  }
+} else {
+  res <- fit_career_rapm(sd, fixtures, skill_spm = skill_spm, halflife_days = halflife,
+                         min_minutes = MIN_MINUTES_RAPM_FIT, nfolds = 10,
+                         prior_halflife_days = prior_halflife,
+                         prior_grace_days = prior_grace,
+                         dob = dob_tbl,
+                         apply_age_curve = TRUE,
+                         all_lineups = all_lu)
+}
 panna <- res$ratings[, .(player_id, player_name, panna, panna_offense, panna_defense, total_minutes)]
 panna[, sign_convention := CAREER_PANNA_SIGN_CONVENTION]
 
