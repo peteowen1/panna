@@ -88,6 +88,7 @@ jobs:
           gh release download predictions-cache -R peteowen1/pannadata -p 03_skill_spm_asof.rds -D data-raw/cache-skills
           gh release download opta-latest -R peteowen1/pannadata -p opta_fixtures.parquet -D ../pannadata/data/opta
           gh release download opta-latest -R peteowen1/pannadata -p opta_lineups.parquet -D ../pannadata/data/opta
+          gh release download opta-latest -R peteowen1/pannadata -p opta_xmetrics_bymatch.parquet -D ../pannadata/data/opta
           gh release download ratings-data -R peteowen1/pannadata -p career_panna_asof.parquet -D /tmp/pub
           gh release download ratings-data -R peteowen1/pannadata -p career_panna.parquet -D /tmp/pub
           ls -la data-raw/cache-opta data-raw/cache-skills ../pannadata/data/opta /tmp/pub

@@ -957,5 +957,12 @@ utils::globalVariables(c(
   ".post_cum_gsaa", ".post_cum_n", "n_st", "xi_pids"
 ))
 
-# Residual-variance lambda coupling GK identification (R/career_rapm.R)
-utils::globalVariables(c("gk_mins", "tot_mins"))
+# Residual-variance lambda coupling GK identification & Finishing/GSAA layer (R/career_rapm.R)
+utils::globalVariables(c(
+  "gk_mins", "tot_mins",
+  "panna_xg", "panna_xg_offense", "panna_xg_defense", "panna_finishing", "panna_gsaa",
+  "i.panna_finishing", "i.panna_gsaa", "i.alpha",
+  ".a_sh_t", ".a_gk_t", ".w_sk", ".w_rt", ".ok_sh",
+  ".wg", ".wexg", ".wexg_r", ".wm_r", ".g_d", ".exg_d", ".exg_r", ".m90_r", ".skill_mult",
+  ".wgc", ".wegc", ".gc_d", ".egc_d", ".conc_mult", ".lu_last", "i..lu_last", ".inact", "last_d"
+))
