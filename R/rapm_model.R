@@ -26,6 +26,70 @@ rapm_lambda_from_n <- function(n) RAPM_LAMBDA_COEF * n^RAPM_LAMBDA_EXPONENT
 #' @noRd
 .n_obs_valid <- function(rd) sum(!is.na(rd$y) & is.finite(rd$y))
 
+#' Kish effective sample size for weighted RAPM observations
+#'
+#' Under exponential recency decay (e.g. 365-day half-life over 8 seasons), raw
+#' \code{n_obs} dramatically overstates effective information because old
+#' splints carry tiny weights. Kish's effective sample size
+#' \eqn{n_{\text{eff}} = (\sum w_i)^2 / \sum w_i^2} over valid finite
+#' observations matches the true variance scale for Ridge lambda coupling.
+#'
+#' @param rd RAPM data list with \code{y} and optional \code{weights}.
+#' @param use_weights Logical; if \code{TRUE} (default) and \code{rd$weights}
+#'   is present, computes weighted Kish \eqn{n_{\text{eff}}}; otherwise returns
+#'   \code{.n_obs_valid(rd)}.
+#' @return Numeric effective sample size.
+#' @keywords internal
+#' @noRd
+.n_obs_eff <- function(rd, use_weights = TRUE) {
+  valid <- !is.na(rd$y) & is.finite(rd$y)
+  if (!isTRUE(use_weights) || is.null(rd$weights)) {
+    return(as.numeric(sum(valid)))
+  }
+  w <- as.numeric(rd$weights[valid])
+  w <- w[is.finite(w) & w > 0]
+  if (length(w) == 0L) return(0)
+  (sum(w)^2) / sum(w^2)
+}
+
+#' Sample-size Ridge lambda from Kish effective observations
+#'
+#' @param rd RAPM data list.
+#' @param mult Positive multiplier applied to \code{rapm_lambda_from_n(n_eff)}
+#'   (default \code{1.0}; use \code{XRAPM_LAMBDA_NEFF_MULT} = 2.0 for
+#'   prior-residual xRAPM coupling).
+#' @param use_weights Passed to \code{.n_obs_eff()}.
+#' @return Numeric lambda.
+#' @keywords internal
+#' @noRd
+rapm_lambda_from_neff <- function(rd, mult = 1.0, use_weights = TRUE) {
+  stopifnot(is.numeric(mult), length(mult) == 1L, is.finite(mult), mult > 0)
+  mult * rapm_lambda_from_n(.n_obs_eff(rd, use_weights = use_weights))
+}
+
+#' OOS-validated Residual-Variance Lambda Coupling configuration for xRAPM
+#'
+#' Returns the parameter bundle validated across 3 strict chronological OOS
+#' seasons (2024, 2025, untouched 2026) for coupling block-specific Ridge
+#' penalties (\code{offense}, \code{defense}, \code{GK offense},
+#' \code{GK defense}) with de-attenuated Unified Unconstrained SPM priors.
+#'
+#' @return Named list of coupling and prior-scale parameters.
+#' @keywords internal
+#' @noRd
+xrapm_coupled_config <- function() {
+  list(
+    def_penalty_mult = XRAPM_DEF_PENALTY_MULT,
+    gk_off_penalty_mult = XRAPM_GK_OFF_PENALTY_MULT,
+    gk_def_penalty_mult = XRAPM_GK_DEF_PENALTY_MULT,
+    lambda_neff_mult = XRAPM_LAMBDA_NEFF_MULT,
+    prior_scale_off = XRAPM_PRIOR_SCALE_OUTFIELD,
+    prior_scale_def = XRAPM_PRIOR_SCALE_OUTFIELD,
+    prior_scale_gk_off = XRAPM_PRIOR_SCALE_GK_OFF,
+    prior_scale_gk_def = XRAPM_PRIOR_SCALE_GK_DEF
+  )
+}
+
 #' Fit glmnet at a single pre-specified lambda (skips cross-validation)
 #'
 #' Used by the as-of-date career-Panna build, where the optimal lambda is
@@ -456,6 +520,34 @@ get_covariate_effects <- function(model, lambda = "min") {
 #'   columns. \code{"net"} expects the single-column-per-player
 #'   (\verb{_net}) design from \code{create_rapm_design_matrix(mode = "net")}
 #'   and requires \code{defense_prior = NULL} (FABLE-PRIOR-FIX-PLAN.md D2/D4).
+#' @param def_penalty_mult Positive multiplier giving the Ridge penalty ratio
+#'   \eqn{\lambda_{\text{def}} / \lambda_{\text{off}}} for \verb{_def} columns
+#'   relative to \verb{_off} columns in \code{mode = "od"} (default \code{1.0}
+#'   = shared penalty; set \code{XRAPM_DEF_PENALTY_MULT} = \code{1.5} for
+#'   residual-variance coupling). Automatically preserves the exact effective
+#'   outfield-offense penalty scale under \code{glmnet}'s internal
+#'   \code{penalty.factor} normalization.
+#' @param fixed_lambda_def Optional explicit defense Ridge lambda when
+#'   \code{fixed_lambda} is supplied in \code{mode = "od"}. Overrides
+#'   \code{def_penalty_mult} as \code{fixed_lambda_def / fixed_lambda}.
+#' @param gk_player_ids Optional character vector of goalkeeper
+#'   \code{player_id}s used to apply goalkeeper-specific penalty multipliers
+#'   and/or prior scales.
+#' @param gk_off_penalty_mult Positive Ridge penalty multiplier for goalkeeper
+#'   \verb{_off} columns relative to outfield offense (default \code{1.0};
+#'   OOS-validated value \code{XRAPM_GK_OFF_PENALTY_MULT} = \code{5.0}).
+#' @param gk_def_penalty_mult Positive Ridge penalty multiplier for goalkeeper
+#'   \verb{_def} columns relative to outfield defense (default \code{1.0};
+#'   OOS-validated value \code{XRAPM_GK_DEF_PENALTY_MULT} = \code{2.0}).
+#' @param prior_scale_off,prior_scale_def Non-negative multipliers applied to
+#'   outfield offense/defense priors before subtracting \code{X \%*\% prior_vec}
+#'   (default \code{1.0} = unchanged; OOS-validated value
+#'   \code{XRAPM_PRIOR_SCALE_OUTFIELD} = \code{1.6} counteracts Stage-1 RAPM
+#'   attenuation in doubly-shrunk SPM priors).
+#' @param prior_scale_gk_off,prior_scale_gk_def Non-negative multipliers applied
+#'   to goalkeeper offense/defense priors when \code{gk_player_ids} is supplied
+#'   (default equal to \code{prior_scale_off} / \code{prior_scale_def};
+#'   OOS-validated values \code{0.75} / \code{1.0}).
 #'
 #' @return Fitted model with prior adjustment metadata
 #'
@@ -467,8 +559,44 @@ fit_rapm_with_prior <- function(rapm_data, offense_prior, defense_prior,
                                  penalize_covariates = FALSE,
                                  parallel = TRUE, n_cores = NULL,
                                  fixed_lambda = NULL, lambda_seq = NULL,
-                                 mode = c("od", "net")) {
+                                 mode = c("od", "net"),
+                                 def_penalty_mult = 1.0,
+                                 fixed_lambda_def = NULL,
+                                 gk_player_ids = NULL,
+                                 gk_off_penalty_mult = 1.0,
+                                 gk_def_penalty_mult = 1.0,
+                                 prior_scale_off = 1.0,
+                                 prior_scale_def = 1.0,
+                                 prior_scale_gk_off = prior_scale_off,
+                                 prior_scale_gk_def = prior_scale_def) {
   mode <- match.arg(mode)
+
+  # Validate separate-lambda / prior-scale arguments early (fail loud).
+  if (!is.null(fixed_lambda_def)) {
+    if (mode != "od") {
+      cli::cli_abort("xRAPM: {.arg fixed_lambda_def} is only valid in {.code mode = \"od\"}.")
+    }
+    if (is.null(fixed_lambda)) {
+      cli::cli_abort("xRAPM: {.arg fixed_lambda_def} requires {.arg fixed_lambda} to also be supplied.")
+    }
+    if (!is.numeric(fixed_lambda_def) || length(fixed_lambda_def) != 1L ||
+        !is.finite(fixed_lambda_def) || fixed_lambda_def <= 0) {
+      cli::cli_abort("xRAPM: {.arg fixed_lambda_def} must be a single positive finite number.")
+    }
+    def_penalty_mult <- fixed_lambda_def / fixed_lambda
+  }
+  for (nm in c("def_penalty_mult", "gk_off_penalty_mult", "gk_def_penalty_mult")) {
+    val <- get(nm)
+    if (!is.numeric(val) || length(val) != 1L || !is.finite(val) || val <= 0) {
+      cli::cli_abort("xRAPM: {.arg {nm}} must be a single positive finite number.")
+    }
+  }
+  for (nm in c("prior_scale_off", "prior_scale_def", "prior_scale_gk_off", "prior_scale_gk_def")) {
+    val <- get(nm)
+    if (!is.numeric(val) || length(val) != 1L || !is.finite(val) || val < 0) {
+      cli::cli_abort("xRAPM: {.arg {nm}} must be a single non-negative finite number.")
+    }
+  }
 
   # D2/D4 (FABLE-PRIOR-FIX-PLAN.md): net mode has a single per-player prior
   # dimension -- offense_prior carries it, defense_prior has no meaning
@@ -529,6 +657,8 @@ fit_rapm_with_prior <- function(rapm_data, offense_prior, defense_prior,
   # fit degrades gracefully to a zero prior, same as before this guard.
   # C4: fill + validate via the shared .fill_prior() helper (previously
   # duplicated three times: net/off/def).
+  gk_set <- if (!is.null(gk_player_ids)) unique(as.character(gk_player_ids)) else character(0)
+
   if (mode == "net") {
     # Single per-player column, no offense/defense split (D2). offense_prior
     # carries the net prior; defense_prior is already guaranteed NULL above.
@@ -536,6 +666,10 @@ fit_rapm_with_prior <- function(rapm_data, offense_prior, defense_prior,
                            suffix = "_net", arg_label = "offense_prior",
                            msg_prefix = "xRAPM (net)")
     prior_vec <- net_res$prior_vec
+    if (prior_scale_off != 1.0) {
+      net_cols <- intersect(paste0(player_ids, "_net"), col_names)
+      prior_vec[net_cols] <- prior_vec[net_cols] * prior_scale_off
+    }
     off_matched <- net_res$matched
     def_matched <- 0L
 
@@ -552,6 +686,24 @@ fit_rapm_with_prior <- function(rapm_data, offense_prior, defense_prior,
                            msg_prefix = "xRAPM")
     prior_vec <- def_res$prior_vec
     def_matched <- def_res$matched
+
+    # Optional per-block prior de-attenuation (default 1.0 = exact no-op).
+    if (prior_scale_off != 1.0 || prior_scale_gk_off != 1.0) {
+      off_cols <- intersect(paste0(player_ids, "_off"), col_names)
+      if (length(off_cols) > 0L) {
+        off_pids <- sub("_off$", "", off_cols)
+        sc_o <- ifelse(off_pids %in% gk_set, prior_scale_gk_off, prior_scale_off)
+        prior_vec[off_cols] <- prior_vec[off_cols] * sc_o
+      }
+    }
+    if (prior_scale_def != 1.0 || prior_scale_gk_def != 1.0) {
+      def_cols <- intersect(paste0(player_ids, "_def"), col_names)
+      if (length(def_cols) > 0L) {
+        def_pids <- sub("_def$", "", def_cols)
+        sc_d <- ifelse(def_pids %in% gk_set, prior_scale_gk_def, prior_scale_def)
+        prior_vec[def_cols] <- prior_vec[def_cols] * sc_d
+      }
+    }
 
     progress_msg(sprintf("xRAPM: matched %d offense priors, %d defense priors",
                          off_matched, def_matched))
@@ -572,15 +724,34 @@ fit_rapm_with_prior <- function(rapm_data, offense_prior, defense_prior,
     on.exit(doParallel::stopImplicitCluster(), add = TRUE)
   }
 
-  penalty_factor <- .rapm_penalty_factor(n_cols, covariate_names,
-                                         penalize_covariates)
+  pf_res <- .rapm_block_penalty_factor(
+    col_names = col_names,
+    covariate_names = covariate_names,
+    penalize_covariates = penalize_covariates,
+    def_penalty_mult = def_penalty_mult,
+    gk_player_ids = gk_set,
+    gk_off_penalty_mult = gk_off_penalty_mult,
+    gk_def_penalty_mult = gk_def_penalty_mult,
+    mode = mode
+  )
+  penalty_factor <- pf_res$penalty_factor
+  pf_scale <- pf_res$scale_factor
+
+  # Preserve exact effective outfield-offense lambda under glmnet's internal
+  # penalty.factor normalization (sum(vp) == ncol(X)). When all multipliers
+  # are 1.0, pf_scale == 1.0 so fixed_lambda / lambda_seq are untouched.
+  fixed_lambda_glmnet <- if (!is.null(fixed_lambda)) fixed_lambda * pf_scale else NULL
+  lambda_seq_glmnet <- if (!is.null(lambda_seq)) lambda_seq * pf_scale else NULL
 
   # Fit ridge on adjusted response: cross-validated, or at a single supplied lambda.
   cv_fit <- .rapm_glmnet(X, y_adjusted, weights, alpha, standardize = FALSE,
-                         nfolds, lambda_seq, penalty_factor, parallel,
-                         fixed_lambda)
+                         nfolds, lambda_seq_glmnet, penalty_factor, parallel,
+                         fixed_lambda_glmnet)
 
-  # Store metadata including prior information
+  lambda_off_eff <- cv_fit$lambda.min / pf_scale
+  lambda_def_eff <- if (mode == "od") lambda_off_eff * def_penalty_mult else NA_real_
+
+  # Store metadata including prior information and block coupling parameters
   cv_fit$panna_metadata <- list(
     type = if (mode == "net") "xrapm_net" else "xrapm",
     mode = mode,
@@ -592,6 +763,17 @@ fit_rapm_with_prior <- function(rapm_data, offense_prior, defense_prior,
     n_covariates = length(covariate_names),
     lambda_min = cv_fit$lambda.min,
     lambda_1se = cv_fit$lambda.1se,
+    lambda_off_eff = lambda_off_eff,
+    lambda_def_eff = lambda_def_eff,
+    penalty_scale_factor = pf_scale,
+    def_penalty_mult = def_penalty_mult,
+    gk_off_penalty_mult = gk_off_penalty_mult,
+    gk_def_penalty_mult = gk_def_penalty_mult,
+    n_gk_players = pf_res$n_gk_players,
+    prior_scale_off = prior_scale_off,
+    prior_scale_def = prior_scale_def,
+    prior_scale_gk_off = prior_scale_gk_off,
+    prior_scale_gk_def = prior_scale_gk_def,
     player_mapping = rapm_data$player_mapping,
     player_ids = rapm_data$player_ids,
     covariate_names = covariate_names,
@@ -601,8 +783,9 @@ fit_rapm_with_prior <- function(rapm_data, offense_prior, defense_prior,
     defense_prior = defense_prior
   )
 
-  progress_msg(sprintf("xRAPM fit complete. Lambda.min: %.4f",
-                       cv_fit$lambda.min))
+  progress_msg(sprintf("xRAPM fit complete. Lambda.min: %.4f (eff off: %.4f, def: %.4f)",
+                       cv_fit$lambda.min, lambda_off_eff,
+                       if (is.finite(lambda_def_eff)) lambda_def_eff else lambda_off_eff))
 
   cv_fit
 }
@@ -1016,6 +1199,69 @@ aggregate_rapm_by_team <- function(ratings, player_data) {
   } else {
     rep(1, n_cols)
   }
+}
+
+
+#' Block-aware glmnet penalty factor for Offense/Defense and GK/Outfield coupling
+#'
+#' Builds per-column Ridge penalty factors while keeping trailing covariates
+#' unpenalized (unless \code{penalize_covariates = TRUE}) and computes the
+#' exact \code{scale_factor = sum(pf) / sum(base_pf)} needed so passing
+#' \code{lambda * scale_factor} to \code{glmnet} preserves the exact effective
+#' outfield-offense penalty \code{lambda} despite \code{glmnet}'s internal
+#' \code{penalty.factor} normalization (\code{sum(vp) == n_cols}).
+#'
+#' @keywords internal
+#' @noRd
+.rapm_block_penalty_factor <- function(col_names, covariate_names,
+                                       penalize_covariates,
+                                       def_penalty_mult = 1.0,
+                                       gk_player_ids = character(0),
+                                       gk_off_penalty_mult = 1.0,
+                                       gk_def_penalty_mult = 1.0,
+                                       mode = "od") {
+  n_cols <- length(col_names)
+  n_cov <- length(covariate_names)
+  base_pf <- .rapm_penalty_factor(n_cols, covariate_names, penalize_covariates)
+
+  n_pcols <- n_cols - n_cov
+  player_mask <- seq_len(n_cols) <= n_pcols
+  gk_set <- if (length(gk_player_ids) > 0L) unique(as.character(gk_player_ids)) else character(0)
+
+  if (mode != "od") {
+    pf <- base_pf
+    n_gk_players <- 0L
+    if (length(gk_set) > 0L && gk_off_penalty_mult != 1.0) {
+      net_mask <- player_mask & grepl("_net$", col_names)
+      pid_col <- sub("_net$", "", col_names)
+      is_gk <- net_mask & (pid_col %in% gk_set)
+      pf[is_gk] <- gk_off_penalty_mult
+      n_gk_players <- sum(is_gk)
+    }
+    denom <- sum(base_pf)
+    scale_factor <- if (denom > 0) sum(pf) / denom else 1.0
+    return(list(penalty_factor = pf, scale_factor = scale_factor,
+                n_gk_players = as.integer(n_gk_players)))
+  }
+
+  is_off <- player_mask & grepl("_off$", col_names)
+  is_def <- player_mask & grepl("_def$", col_names)
+  pid_col <- sub("_(off|def)$", "", col_names)
+  is_gk <- if (length(gk_set) > 0L) pid_col %in% gk_set else rep(FALSE, n_cols)
+  n_gk_players <- length(unique(pid_col[is_gk & (is_off | is_def)]))
+
+  pf <- base_pf
+  if (def_penalty_mult != 1.0 || gk_off_penalty_mult != 1.0 || gk_def_penalty_mult != 1.0) {
+    pf[is_off & !is_gk] <- 1.0
+    pf[is_def & !is_gk] <- def_penalty_mult
+    pf[is_off &  is_gk] <- gk_off_penalty_mult
+    pf[is_def &  is_gk] <- def_penalty_mult * gk_def_penalty_mult
+  }
+
+  denom <- sum(base_pf)
+  scale_factor <- if (denom > 0) sum(pf) / denom else 1.0
+  list(penalty_factor = pf, scale_factor = scale_factor,
+       n_gk_players = as.integer(n_gk_players))
 }
 
 

@@ -8,7 +8,10 @@ fit_expanding_skill_spm(
   skill_features,
   pooled_rapm_ratings,
   cutoff_year,
-  nfolds = 5
+  nfolds = 5,
+  unified_features = FALSE,
+  sign_constraints = !isTRUE(unified_features),
+  epr_asof = NULL
 )
 }
 \arguments{
@@ -21,13 +24,29 @@ for the SAME \code{cutoff_year} (needs \code{player_id}, \code{offense}, \code{d
 \item{cutoff_year}{Integer; skill features from seasons \verb{< cutoff_year} only.}
 
 \item{nfolds}{CV folds for both glmnet and xgboost (default 5).}
+
+\item{unified_features}{Logical; if \code{TRUE}, fits both offense and defense SPM
+on the full unified predictor set (\code{.spm_unified_predictor_cols()}: all
+offense, defense, xMetrics, 4-pillar GK features, position dummies, and
+optional as-of on-ball EPR) instead of the legacy split O/D column lists.
+Default \code{FALSE} preserves legacy behaviour.}
+
+\item{sign_constraints}{Logical; whether to apply hard directional sign
+constraints to defense elastic-net coefficients (default \code{!unified_features}:
+\code{TRUE} for legacy split mode, \code{FALSE} for Unified Unconstrained mode).}
+
+\item{epr_asof}{Optional strictly pre-cutoff on-ball EPR table
+(\code{player_id}, \code{epr_offensive}, \code{epr_defensive} from a snapshot strictly
+before \code{cutoff_year}). Joined onto \code{player_stats} with 0-imputation and a
+\code{has_epr} indicator; included automatically when \code{unified_features = TRUE}.}
 }
 \value{
 List with \code{offense_spm_glmnet}, \code{offense_spm_xgb},
 \code{defense_spm_glmnet}, \code{defense_spm_xgb}, \code{offense_spm_ratings},
 \code{defense_spm_ratings} (same shape as \verb{03_skill_spm.rds}), \code{cutoff_year},
-\code{n_train}. \code{NULL} (with a warning) if fewer than 100 players are
-available to train on (e.g. the earliest season, no prior data).
+\code{n_train}, \code{unified_features}, \code{sign_constraints}, \code{used_epr}. \code{NULL}
+(with a warning) if fewer than 100 players are available to train on (e.g.
+the earliest season, no prior data).
 }
 \description{
 Step B of the as-of fix: skill features are filtered to seasons strictly

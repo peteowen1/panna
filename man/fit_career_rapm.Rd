@@ -15,7 +15,23 @@ fit_career_rapm(
   offense_prior = NULL,
   defense_prior = NULL,
   fixed_lambda = NULL,
-  lambda_formula = NULL
+  lambda_formula = NULL,
+  prior_halflife_days = halflife_days,
+  prior_grace_days = 180,
+  dob = NULL,
+  apply_age_curve = FALSE,
+  age_mode = c("ema_lag", "gap"),
+  all_lineups = NULL,
+  def_penalty_mult = 1,
+  gk_player_ids = NULL,
+  gk_off_penalty_mult = 1,
+  gk_def_penalty_mult = 1,
+  prior_scale_off = 1,
+  prior_scale_def = 1,
+  prior_scale_gk_off = prior_scale_off,
+  prior_scale_gk_def = prior_scale_def,
+  use_neff_lambda = FALSE,
+  lambda_neff_mult = 1
 )
 }
 \arguments{
@@ -31,7 +47,7 @@ and \code{defense_spm_ratings$defense_spm} (by \code{player_id}) are the prior.
 Ignored if \code{offense_prior}/\code{defense_prior} are supplied directly.}
 
 \item{halflife_days}{Recency half-life in days: weight \code{= 0.5 ^ (age_days /
-  halflife_days)}. Default 365 (~1 year) — tuned via \code{optimize_panna_decay}
+halflife_days)}. Default 365 (~1 year) — tuned via \code{optimize_panna_decay}
 on held-out match prediction (365d was the best, monotone "shorter is better";
 the objective is near-flat, like EPR's, so the exact value is non-critical and
 365 matches the "best guess of next game" intent). 2026-06-09.}
@@ -52,7 +68,53 @@ Default \code{NULL} = cross-validated.}
 only when \code{fixed_lambda} is \code{NULL}. The as-of-date snapshot build
 passes the sample-size formula (\code{16.67 * n_obs^-0.58}) so each reference
 date gets a sample-appropriate lambda without re-running CV. \code{n_obs} is
-the count of valid (finite) splint observations actually fed to the fit.}
+the count of valid (finite) splint observations actually fed to the fit (or
+Kish effective sample size when \code{use_neff_lambda = TRUE}).}
+
+\item{prior_halflife_days}{Half-life (days) for decaying inactive players'
+priors toward \code{0} once \code{days_since_last > prior_grace_days}. Defaults to
+\code{halflife_days} (365d) so retired players' priors decay alongside their
+splint weights instead of freezing permanently at their last active season.
+Set \code{NULL} or \code{Inf} to disable prior inactivity decay.}
+
+\item{prior_grace_days}{Inactivity grace period (days) before prior decay
+begins (default \code{180}, leaving active/offseason players untouched).}
+
+\item{dob}{Optional DOB lookup (named \code{Date} vector keyed by
+\code{player_id}, or data.frame with \code{player_id} and \code{dob}). Used
+when \code{apply_age_curve = TRUE}.}
+
+\item{apply_age_curve}{Logical; if \code{TRUE}, applies the OOS-validated
+additive longitudinal concave age-curve delta (\code{\link{apply_concave_age_delta}})
+using Unbiased EMA-Lag (\code{age_mode = "ema_lag"}, default) or gap-only
+(\code{age_mode = "gap"}). Default \code{FALSE} for backwards compatibility.
+Players missing DOB gracefully receive a \code{0} delta.}
+
+\item{age_mode}{Character; \code{"ema_lag"} (default: \code{mu_age(a_now) -
+mu_age_bar_ema} weighted by each player's splint decay weights, with
+\code{all_lineups} and gap-only fallback) or \code{"gap"} (legacy gap-only
+\code{mu_age(a_now) - mu_age(a_last)}).}
+
+\item{all_lineups}{Optional cross-league lineups table passed to
+\code{.compute_player_last_match_date()} (and used as EMA-lag fallback when
+\code{apply_age_curve = TRUE}, and to identify goalkeepers strictly
+\code{<= reference_date} when \code{gk_player_ids} is \code{NULL}).}
+
+\item{def_penalty_mult, gk_player_ids, gk_off_penalty_mult, gk_def_penalty_mult}{Residual-variance lambda coupling parameters passed through to
+\code{\link{fit_rapm_with_prior}} (all default to \code{1.0} / \code{NULL}
+for backward compatibility; see \code{xrapm_coupled_config()}).}
+
+\item{prior_scale_off, prior_scale_def, prior_scale_gk_off, prior_scale_gk_def}{Optional per-block prior de-attenuation multipliers passed through to
+\code{\link{fit_rapm_with_prior}} (default \code{1.0}).}
+
+\item{use_neff_lambda}{Logical; when \code{TRUE} and \code{lambda_formula}
+is used without an explicit \code{fixed_lambda}, evaluates
+\code{lambda_neff_mult * lambda_formula(.n_obs_eff(rapm_data))} using Kish
+effective sample size instead of raw observation count (default \code{FALSE}).}
+
+\item{lambda_neff_mult}{Positive multiplier applied when
+\code{use_neff_lambda = TRUE} (default \code{1.0}; OOS-validated value
+\code{XRAPM_LAMBDA_NEFF_MULT} = \code{2.0}).}
 }
 \value{
 List with \code{model} (the xRAPM fit), \code{ratings} (data.table:

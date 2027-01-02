@@ -135,6 +135,36 @@ MIN_WEIGHT_DURATION <- 0.01
 RAPM_LAMBDA_COEF <- 16.67
 RAPM_LAMBDA_EXPONENT <- -0.58
 
+#' Residual-variance lambda coupling and prior-calibration defaults for xRAPM
+#'
+#' Calibrated on 3-season strict chronological OOS validation (seasons 2024,
+#' 2025, and untouched held-out 2026; 21,554 matches, 16,157 players, 1,182 GKs):
+#' - \code{XRAPM_DEF_PENALTY_MULT}: Defense-to-offense Ridge penalty ratio
+#'   (\eqn{\lambda_{\text{def}} / \lambda_{\text{off}}} = 1.5), reflecting lower
+#'   unexplained defensive npxG variance relative to offense.
+#' - \code{XRAPM_GK_OFF_PENALTY_MULT} / \code{XRAPM_GK_DEF_PENALTY_MULT}:
+#'   Goalkeeper penalty multipliers (5.0x on GK offense npxG, 2.0x on GK defense
+#'   npxG) relative to outfielders, suppressing noisy GK gamma deviations on
+#'   shot-quality stints.
+#' - \code{XRAPM_LAMBDA_NEFF_MULT}: Multiplier (2.0x) on
+#'   \code{rapm_lambda_from_n(n_eff)} using Kish effective sample size
+#'   \eqn{n_{\text{eff}} = (\sum w_i)^2 / \sum w_i^2} for xRAPM residual
+#'   deviations \eqn{\gamma = \beta - \mu_0}.
+#' - \code{XRAPM_PRIOR_SCALE_OUTFIELD} / \code{XRAPM_PRIOR_SCALE_GK_OFF} /
+#'   \code{XRAPM_PRIOR_SCALE_GK_DEF}: De-attenuation multipliers (1.6 / 0.75 /
+#'   1.0) counteracting Stage-1 RAPM Ridge attenuation in doubly-shrunk SPM
+#'   priors without over-scaling GK offensive priors.
+#'
+#' @keywords internal
+#' @noRd
+XRAPM_DEF_PENALTY_MULT <- 1.5
+XRAPM_GK_OFF_PENALTY_MULT <- 5.0
+XRAPM_GK_DEF_PENALTY_MULT <- 2.0
+XRAPM_LAMBDA_NEFF_MULT <- 2.0
+XRAPM_PRIOR_SCALE_OUTFIELD <- 1.6
+XRAPM_PRIOR_SCALE_GK_OFF <- 0.75
+XRAPM_PRIOR_SCALE_GK_DEF <- 1.0
+
 
 # =============================================================================
 # Statistical Defaults

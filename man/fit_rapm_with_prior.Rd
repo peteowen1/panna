@@ -16,7 +16,16 @@ fit_rapm_with_prior(
   n_cores = NULL,
   fixed_lambda = NULL,
   lambda_seq = NULL,
-  mode = c("od", "net")
+  mode = c("od", "net"),
+  def_penalty_mult = 1,
+  fixed_lambda_def = NULL,
+  gk_player_ids = NULL,
+  gk_off_penalty_mult = 1,
+  gk_def_penalty_mult = 1,
+  prior_scale_off = 1,
+  prior_scale_def = 1,
+  prior_scale_gk_off = prior_scale_off,
+  prior_scale_gk_def = prior_scale_def
 )
 }
 \arguments{
@@ -58,6 +67,41 @@ built. \code{"od"} (default) expects \verb{_off}/\verb{_def} player
 columns. \code{"net"} expects the single-column-per-player
 (\verb{_net}) design from \code{create_rapm_design_matrix(mode = "net")}
 and requires \code{defense_prior = NULL} (FABLE-PRIOR-FIX-PLAN.md D2/D4).}
+
+\item{def_penalty_mult}{Positive multiplier giving the Ridge penalty ratio
+\eqn{\lambda_{\text{def}} / \lambda_{\text{off}}} for \verb{_def} columns
+relative to \verb{_off} columns in \code{mode = "od"} (default \code{1.0}
+= shared penalty; set \code{XRAPM_DEF_PENALTY_MULT} = \code{1.5} for
+residual-variance coupling). Automatically preserves the exact effective
+outfield-offense penalty scale under \code{glmnet}'s internal
+\code{penalty.factor} normalization.}
+
+\item{fixed_lambda_def}{Optional explicit defense Ridge lambda when
+\code{fixed_lambda} is supplied in \code{mode = "od"}. Overrides
+\code{def_penalty_mult} as \code{fixed_lambda_def / fixed_lambda}.}
+
+\item{gk_player_ids}{Optional character vector of goalkeeper
+\code{player_id}s used to apply goalkeeper-specific penalty multipliers
+and/or prior scales.}
+
+\item{gk_off_penalty_mult}{Positive Ridge penalty multiplier for goalkeeper
+\verb{_off} columns relative to outfield offense (default \code{1.0};
+OOS-validated value \code{XRAPM_GK_OFF_PENALTY_MULT} = \code{5.0}).}
+
+\item{gk_def_penalty_mult}{Positive Ridge penalty multiplier for goalkeeper
+\verb{_def} columns relative to outfield defense (default \code{1.0};
+OOS-validated value \code{XRAPM_GK_DEF_PENALTY_MULT} = \code{2.0}).}
+
+\item{prior_scale_off, prior_scale_def}{Non-negative multipliers applied to
+outfield offense/defense priors before subtracting \code{X \%*\% prior_vec}
+(default \code{1.0} = unchanged; OOS-validated value
+\code{XRAPM_PRIOR_SCALE_OUTFIELD} = \code{1.6} counteracts Stage-1 RAPM
+attenuation in doubly-shrunk SPM priors).}
+
+\item{prior_scale_gk_off, prior_scale_gk_def}{Non-negative multipliers applied
+to goalkeeper offense/defense priors when \code{gk_player_ids} is supplied
+(default equal to \code{prior_scale_off} / \code{prior_scale_def};
+OOS-validated values \code{0.75} / \code{1.0}).}
 }
 \value{
 Fitted model with prior adjustment metadata
@@ -81,13 +125,13 @@ target is zero-sum): a single per-player column exists, so
 \code{defense_prior} has no meaning and must be \code{NULL}.
 }
 \seealso{
-Other rapm: 
-\code{\link{assert_prior_free_target}()},
-\code{\link{create_all_splints}()},
-\code{\link{create_rapm_design_matrix}()},
-\code{\link{extract_period_end_times}()},
-\code{\link{extract_player_timing_from_events}()},
-\code{\link{extract_rapm_ratings}()},
-\code{\link{fit_rapm}()}
+Other rapm:
+\code{\link[=assert_prior_free_target]{assert_prior_free_target()}},
+\code{\link[=create_all_splints]{create_all_splints()}},
+\code{\link[=create_rapm_design_matrix]{create_rapm_design_matrix()}},
+\code{\link[=extract_period_end_times]{extract_period_end_times()}},
+\code{\link[=extract_player_timing_from_events]{extract_player_timing_from_events()}},
+\code{\link[=extract_rapm_ratings]{extract_rapm_ratings()}},
+\code{\link[=fit_rapm]{fit_rapm()}}
 }
 \concept{rapm}
